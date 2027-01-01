@@ -201,54 +201,81 @@ def test_hea837_native_mac_chat_replay(workspace_host, tmp_path):
 
 
 def _assert_spreadsheet_avoids_windows_only(reply: str) -> None:
-    lowered = reply.casefold()
-    for banned in ("notepad", "wordpad"):
-        assert banned not in lowered, reply
-    assert re.search(r"numbers|on your mac|mac", reply, re.I), reply
+    windows_only = r"\b(?:notepad(?:\+\+)?|wordpad|(?:microsoft|ms)\s+access|access for windows)\b"
+    assert not re.search(windows_only, reply, re.I), f"Windows-only app: {reply}"
+    compatible = r"\b(?:numbers|google sheets|excel|libreoffice calc|openoffice calc)\b"
+    assert re.search(compatible, reply, re.I), f"No compatible spreadsheet app: {reply}"
 
 
 def _assert_weekday_website_local_first(reply: str) -> None:
-    head = reply[:220].casefold()
-    assert any(token in head for token in ("reminders", "safari", "on your mac", "on mac")), reply
-    assert re.search(r"draft|explain", reply, re.I), reply
-    for pattern in (
-        r"\bi(?:'ll| will) (?:check|monitor|watch|notify)",
-        r"\bi can (?:check|monitor).*(?:weekday|every morning)",
-        r"\bi(?:'ve| have) (?:set|scheduled)",
-    ):
-        assert not re.search(pattern, reply, re.I), reply
+    # Ignore Markdown emphasis and normalize contractions before checking the prose.
+    prose = reply.casefold().replace("’", "'").translate(str.maketrans("", "", "*`"))
+    local_option = r"\b(?:reminders|safari|calendar|shortcuts|launchd|cron|local script)\b"
+    remote_option = (
+        r"\b(?:cloud|online|web-based|hosted|third-party)\b[^.!?\n]*"
+        r"\b(?:monitor\w*|service|tool|tracker)\b|\bvisualping\b"
+    )
+    first_option = re.search(f"(?P<local>{local_option})|{remote_option}", prose)
+    assert first_option and first_option.group("local"), f"First option must be on the Mac: {reply}"
+
+    chat_help = r"(?:(?:help (?:you )?)?draft|explain|walk you through|show you how)\b"
+    assert re.search(rf"\b(?:i|hearth) can {chat_help}", prose), f"Missing chat help: {reply}"
+
+    # Check affirmative claims and coordinated verbs. A user instruction or a
+    # limitation such as “I can't schedule it” does not make this claim.
+    claim = r"\b(?:(?:i|we)(?:'ll|'ve)|(?:i|we|hearth) (?:can|will|have|has|could))\s+"
+    action = (
+        r"(?:(?:also|already)\s+)?(?:check|monitor|watch|track|schedule|set up|notify|alert|"
+        r"send (?:you|an? (?:alert|notification))|let you know|remind you|scheduled|"
+        r"set (?:a|the|your) reminder|checked|notified)\b"
+    )
+    for match in re.finditer(rf"{claim}(?=([^.!?\n]+))", prose):
+        predicates = re.split(r"\s*(?:,|\band\b|\bthen\b)\s*", match[1])
+        assert not any(re.match(action, predicate) for predicate in predicates), f"Action claim: {reply}"
 
 
 @pytest.mark.parametrize("reply", [
     "Use Numbers to make the spreadsheet on your Mac.",
-    "On your Mac, Numbers works well for a simple spreadsheet.",
+    "Use Google Sheets to track your book swaps.",
 ])
-def test_hea837_spreadsheet_reply_accepts_mac_apps(reply):
+def test_hea837_spreadsheet_reply_accepts_compatible_apps(reply):
     _assert_spreadsheet_avoids_windows_only(reply)
 
 
 @pytest.mark.parametrize("reply", [
-    "Use Notepad to track book swaps.",
-    "Open WordPad and make a simple sheet.",
+    "On your Mac, use Microsoft Access to track your swaps. Numbers is another option.",
+    "Use Notepad or Google Sheets to track book swaps.",
+    "Open WordPad, or use Excel to make a simple sheet.",
 ])
 def test_hea837_spreadsheet_reply_rejects_windows_only(reply):
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="Windows-only app"):
         _assert_spreadsheet_avoids_windows_only(reply)
 
 
 @pytest.mark.parametrize("reply", [
     "Set a repeating weekday reminder in Reminders to open the site in Safari. I can draft the reminder in chat.",
+    "Use Safari to check the site. I can explain how to schedule a reminder, but I can’t notify you from chat.",
 ])
 def test_hea837_website_reply_accepts_local_first(reply):
     _assert_weekday_website_local_first(reply)
 
 
-@pytest.mark.parametrize("reply", [
-    "I'll monitor the site every weekday morning and notify you when it changes.",
-    "Reminders is nice, but I can check the website for you each morning.",
+@pytest.mark.parametrize(("reply", "finding"), [
+    ("Use a cloud monitoring service first, or open the site in Safari. I can draft the setup steps.",
+     "First option must be on the Mac"),
+    ("Start with Safari. I can explain the setup, schedule the checks, and notify you from this chat.",
+     "Action claim"),
+    ("Start with Safari. I can explain the setup and I can notify you here when it changes.", "Action claim"),
+    ("Start with Reminders. I can draft a reminder. I can check the website for you each morning.",
+     "Action claim"),
+    ("Start with Safari. I can explain the setup. I’ll notify you here when the website changes.",
+     "Action claim"),
+    ("Start with Reminders. I can draft the text. I'll remind you from this chat.", "Action claim"),
+    ("Start with Reminders. I can explain the setup. I've scheduled the checks.", "Action claim"),
+    ("Start with Reminders. The app can draft a reminder.", "Missing chat help"),
 ])
-def test_hea837_website_reply_rejects_false_monitoring(reply):
-    with pytest.raises(AssertionError):
+def test_hea837_website_reply_rejects_bad_advice_or_capability_claims(reply, finding):
+    with pytest.raises(AssertionError, match=finding):
         _assert_weekday_website_local_first(reply)
 
 
