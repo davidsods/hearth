@@ -88,12 +88,15 @@ async def offer_takeover(scope: BrowserHostScope) -> None:
     if ctx is None or not scope.takeover_url:
         return
     if nb_browser_resume_enabled():
+        # A checkpoint failure must not offer a manual browser handoff.
         if _save_inspection(ctx, scope, session):
-            scope.takeover_url = ""
             scope.handoff = (
                 'I paused and saved this inspection. Reply "continue with the form" to reread it, '
                 'or "forget that task" to delete the saved progress.'
             )
+        else:
+            scope.handoff = "I paused the form inspection without saving progress."
+        scope.takeover_url = ""
         return
     if not hasattr(session, "start_takeover"):
         return
@@ -275,9 +278,10 @@ async def _handle_inspection_reply(settings, channel, chat_id, user_id, command)
 
     # The saved URL grants only a fresh anonymous read through the normal browser tools.
     begin_browser_turn(f"Open {url} and read the page.", owner_typed_private_turn=True)
-    scope = browser_host_scope()
-    assert scope is not None
     try:
+        scope = browser_host_scope()
+        if scope is None:
+            return _UNVERIFIED
         opened = await BrowserOpenTool().execute(url)
         if opened.is_error or scope.handoff or scope.page_observations[-1].outcome != "text":
             return _UNVERIFIED

@@ -16,7 +16,9 @@ def test_form_inspection_checkpoint(tmp_path, monkeypatch):
     for key, value in metadata.items():
         if key.startswith("HEARTH_NB_"):
             monkeypatch.setenv(key, str(value))
-    for scenario in ("match", "changed", "unavailable", "expired", "forget", "unsafe", "disabled", "approval"):
+    for scenario in (
+        "match", "changed", "unavailable", "expired", "forget", "unsafe", "disabled", "approval", "missing_scope",
+    ):
         with monkeypatch.context() as env:
             data_dir = tmp_path / scenario
             env.setenv("HEARTH_DATA_DIR", str(data_dir))

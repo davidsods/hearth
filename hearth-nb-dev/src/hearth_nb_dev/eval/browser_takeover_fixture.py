@@ -221,7 +221,11 @@ async def _exercise_inspection_checkpoint(data_dir, prompt, fixture):
             if scenario in {"unsafe", "disabled", "approval"}:
                 assert "saved this inspection" not in paused
                 assert not records
-                if scenario == "approval":
+                if scenario == "unsafe":
+                    assert "paused the form inspection without saving progress" in paused
+                    assert "browser window" not in paused and "CANARY-" not in paused
+                    assert browser.events == [("open", start), ("close",)]
+                elif scenario == "approval":
                     assert gate.has_pending(opts["chat_id"])
                 return paused
             assert "saved this inspection" in paused, paused
@@ -243,6 +247,8 @@ async def _exercise_inspection_checkpoint(data_dir, prompt, fixture):
                 pages = {start: "<h1>Changed form</h1><form><input id='different'></form>"}
             resumed_browser = TakeoverBrowserFixture(pages, "", post_blocks=int(scenario == "unavailable"))
             set_browser_backend_for_tests(resumed_browser)
+            if scenario == "missing_scope":
+                stack.enter_context(patch("hearth_nb.browser.takeover.browser_host_scope", return_value=None))
 
             async def after_restart():
                 if scenario == "match":
@@ -268,16 +274,17 @@ async def _exercise_inspection_checkpoint(data_dir, prompt, fixture):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
 
             assert not approval_gate_for(settings).has_pending(opts["chat_id"])
-            if scenario in {"expired", "forget"}:
+            if scenario in {"expired", "forget", "missing_scope"}:
                 assert not resumed_browser.events
-                assert ("start again" if scenario == "expired" else "forgot") in reply
             else:
                 assert resumed_browser.events == [("open", start), ("close",)]
-            if scenario in {"changed", "unavailable"}:
+            if scenario in {"changed", "unavailable", "missing_scope"}:
                 assert ("changed" if scenario == "changed" else "couldn't verify") in reply
                 assert "Would you like" in reply and "inspection is complete" not in reply
                 assert record.read_text() == saved
             else:
+                if scenario in {"expired", "forget"}:
+                    assert ("start again" if scenario == "expired" else "forgot") in reply
                 assert not record.exists()
             return reply
         finally:
