@@ -182,7 +182,18 @@ jobs:
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
-          test -d "$APP"
+          test "$(tr -d '[:space:]' < "$APP/Contents/Resources/source-revision.txt")" = "$GITHUB_SHA"
+          marker_status=0
+          grep -aFq hearth-side-by-side-isolated-launcher-v1 "$APP/Contents/MacOS/Hearth" || marker_status=$?
+          if [ "$marker_status" -ne 1 ]; then
+            echo "Expected the normal launcher without the isolation marker (grep status: $marker_status)." >&2
+            exit 1
+          fi
+          fixture="$APP/Contents/Resources/hea795-personal-sources.json"
+          if [ -e "$fixture" ] || [ -L "$fixture" ]; then
+            echo "The normal app contains the HEA-795 test fixture." >&2
+            exit 1
+          fi
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/Hearth-adhoc.zip"
       - name: Upload adhoc Hearth.app artifact
         uses: actions/upload-artifact@v4
