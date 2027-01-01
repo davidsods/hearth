@@ -50,6 +50,10 @@ _PAGES = {
     "/second-label": """<h1>Cart</h1><label><input type="checkbox" name="x">Alder Lamp</label>
         <input type="checkbox" id="spare" name="y"><label for="spare" style="display:none">Spare</label>
         <label for="spare">Alder Lamp</label>""",
+    "/link-popover": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
+        <a id="p" href="/submit" popover>Submit</a>""",
+    "/box-and-button": """<h1>Cart</h1><label><input type="checkbox" name="x">Reserve Alder Lamp</label>
+        <button type="button" popovertarget="q">Alder Lamp</button><div id="q" popover>Lamp facts.</div>""",
     "/delete-box": """<h1>Cart</h1><label><input type="checkbox" name="delete_account">Alder Lamp</label>""",
     "/signin-panel": """<h1>Help</h1><button type="button" popovertarget="p">Returns</button>
         <div id="p" popover><a href="/x">Sign in</a></div>""",
@@ -197,7 +201,7 @@ def test_a_page_of_the_same_host_the_user_did_not_name_is_not_authorized(monkeyp
 
 @pytest.mark.parametrize("page, name, panels", [
     ("pay", "Pay now", [False]), ("account", "Update account", [False]), ("submit", "Submit", [False]),
-    ("sends", "Returns", []), ("plain", "Returns", []), ("form-panel", "Returns", [False]),
+    ("link-popover", "Returns", [False]), ("sends", "Returns", []), ("plain", "Returns", []), ("form-panel", "Returns", [False]),
 ])
 def test_a_payment_an_account_change_a_submit_or_an_unverifiable_button_goes_to_the_user(
         monkeypatch, shop, page, name, panels):
@@ -271,8 +275,16 @@ def test_tick_wording_keeps_each_verb_and_quoted_names():
     assert [c.name for c in both.named_clicks] == ["alder lamp", "returns"] and both.tick_requested
     both.begin_nameless_click()
     assert not both.tick_requested
+    dotted = BrowserHostScope(user_turn_text="Go to https://shop.example/lamps. Tick Alder Lamp.")
+    assert [c.name for c in dotted.named_clicks] == ["alder lamp"] and dotted.tick_requested
     plain = BrowserHostScope(user_turn_text="Go to https://shop.example/lamps and click Tick Alder Lamp.")
     assert [c.name for c in plain.named_clicks] == ["tick alder lamp"] and not plain.tick_requested
+
+
+def test_tick_never_opens_a_button_with_the_same_name(monkeypatch, shop):
+    _, results, dom = _turn(monkeypatch, f"Go to {shop}/box-and-button and tick Alder Lamp", [_click(ALDER), "Done."])
+    assert dom["boxes"] == [True] and dom["panels"] == [False]
+    assert _no_writes()
 
 
 def test_a_second_label_that_names_a_box_counts_and_nothing_is_ticked(monkeypatch, shop):

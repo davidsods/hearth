@@ -627,7 +627,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         pairs = await self._live_named_controls()
         if pairs is None:
             return unknown
-        matched = matching_options(click, [option for option, _, _ in pairs])
+        live = [option for option, _, _ in pairs if option.kind == "box" or not scope.tick_requested]  # "Tick" means a box.
+        matched = matching_options(click, live)
         # One control can have several matching labels. It is still one control.
         found = list({pair[0].group: pair[0] for pair in pairs if any(pair[0] is option for option in matched)}.values())
         if len(found) > 1:
@@ -665,7 +666,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 const ok = panel?.hasAttribute('popover') && !panel.matches(':popover-open') &&
                     !panel.querySelector('input,select,textarea,button') &&
                     [...document.querySelectorAll('[id]')].filter(node => node.id === panel.id).length === 1;
-                const ways = ok ? [...panel.querySelectorAll('a[href],area[href],form[action]')] : [];
+                const ways = ok ? [panel, ...panel.querySelectorAll('a[href],area[href],form[action]')]
+                    .filter(node => node.matches('a[href],area[href],form[action]')) : [];
                 return ok ? [panel.outerHTML, panel.textContent || '',
                     ways.map(node => [node.href || node.action || '', (node.textContent || node.alt || '').trim()])] : null;
             }""")

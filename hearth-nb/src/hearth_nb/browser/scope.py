@@ -226,7 +226,7 @@ class ControlOption(ClickOption):
 
 
 _TICK_VERB = re.compile(
-    r"""(["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w)|https?://[^\s<>"']+|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
+    r"""(["“][^"”]*["”]|(?<!\w)'[^']*'(?!\w)|https?://[^\s<>"']*[^\s<>"'.,;:!?)]|(?<![\w.-])(?:[\w-]+\.)+[\w-]+)"""
     r"""|((?:(?:^|[.,;!\n])\s*|\b(?:and|then)\s+)(?:(?:and|then|please|now|next|finally|first|ok|okay|hearth"""
     r"""|(?:can|could|would|will) you|i(?:'d like| want| need) you to)[,:]?\s+)*)(click|tick(?= (?:the )?["'“\w]))""",
     re.I,
