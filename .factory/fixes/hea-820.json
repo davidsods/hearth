@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T04:11:06.303037+00:00",
+  "base": "e4525bd3831b79b08ed136a11effa65fd1306587",
+  "branch": "fix/hea-820",
+  "done_when": "With the existing off-by-default MCP flag enabled for a synthetic test, a live MCP session can revoke one server. Once revocation returns, that server is absent from the session inventory and callable registry, its stdio connection is closed, and calls through both raw and approval-wrapped handles captured before revocation are refused locally without sending a tools/call request. Another connected server remains usable. The new model-free eval exercises read, revoke, and stale-handle refusal against a synthetic stdio server and passes 5/5. Change only: hearth-nb/src/hearth_nb/mcp/client.py, hearth-nb-dev/src/hearth_nb_dev/eval/nb_mock_replay.py, evals/features/hea820-mcp-live-revocation.yaml. Add a NEW eval case at evals/features/hea820-mcp-live-revocation.yaml naming HEA-820. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T04:11:06.247271+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-820 slice: Follow-up for HEA-772: Connectors: use read-only tools from a local MCP server the user adds"
+}
