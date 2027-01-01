@@ -123,6 +123,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-658"),
     FlagSpec("HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-420"),
     FlagSpec("HEARTH_NB_BROWSER_FORM_CONTROLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-426"),
+    FlagSpec("HEARTH_NB_BROWSER_TARGET_FIRST_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-659"),
     FlagSpec("HEARTH_NB_BROWSER_TRY_NAMED_PAGE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-655"),
     FlagSpec(
         "HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED",
@@ -604,6 +605,10 @@ def nb_browser_form_controls_enabled() -> bool:
 
 def nb_browser_click_by_name_enabled() -> bool:
     return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED")
+
+
+def nb_browser_target_first_enabled() -> bool:
+    return nb_browser_actions_enabled() and flag_env_value("HEARTH_NB_BROWSER_TARGET_FIRST_ENABLED")
 
 
 def nb_browser_site_links_enabled() -> bool:
