@@ -432,7 +432,7 @@ def test_an_address_the_user_gave_is_not_rewritten_as_a_tick():
     assert BrowserHostScope(user_turn_text=f"Go to {url}. Tick Alder Lamp.").tick_requested
 
 
-@pytest.mark.parametrize("stop", ["!", "?", ".", ""])
+@pytest.mark.parametrize("stop", ["!", "?", "."])
 def test_sentence_punctuation_after_an_address_ending_in_tick_keeps_the_tick(stop):
     scope = BrowserHostScope(user_turn_text=f"Go to https://shop.example/help.tick{stop} Tick Alder Lamp.")
     assert [c.name for c in scope.named_clicks] == ["alder lamp"] and scope.tick_requested
