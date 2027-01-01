@@ -582,9 +582,6 @@ class BrowserHostScope:
         recent = _recent_pages.get(thread)
         if recent is None:
             return False
-        # Choices belong to the next eligible typed turn. A new question can replace them.
-        if recent.choices:
-            _recent_pages[thread] = replace(recent, choices=(), tick=False)
         if not allow_action or self.named_clicks or self._user_hosts or _NON_PLAIN_TEXT.search(self.request):
             return False
         source = self.request.strip().translate(_APOSTROPHE_TRANSLATION).replace('“', '"').replace('”', '"')
@@ -611,6 +608,8 @@ class BrowserHostScope:
         self._follow_intent = self.site_links = self.stay_on_page = self.tick_requested = False
         self.named_clicks = (click,)
         self.click_by_name = self.edits_requested = True
+        if recent.choices:
+            _recent_pages[thread] = replace(recent, choices=(), tick=False)
         return True
 
     def remember_followup_page(self) -> None:

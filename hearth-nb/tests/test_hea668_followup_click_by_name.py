@@ -11,6 +11,7 @@ from hearth_nb.app import chat
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.browser.backend import FakeBrowserBackend, set_browser_backend_for_tests
 from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 from hearth_nb_dev.eval.browser_fixture import (
     apply_browser_eval_fixture,
@@ -131,6 +132,19 @@ def test_followup_asks_again_then_opens_the_requested_choice(browser):
     assert opened == [SITE + "/help"]
     reply, opened = turn("Order")
     assert "Which one" in reply and opened == [SITE + "/help"]
+    assert turn("Order history")[1] == [SITE + "/help", SITE + "/orders/history"]
+    check()
+
+
+@pytest.mark.parametrize("supply_route", [False, True])
+def test_followup_preserves_offered_choices_when_a_turn_does_not_bind(browser, supply_route):
+    turn, _, check = browser(["/help", "/orders/history"])
+    reply, opened = turn(f"Open {SITE}/help and click Order")
+    assert "Which one" in reply and "Order history" in reply and opened == [SITE + "/help"]
+    if supply_route:
+        assert not turn("Order history", turn_route=TurnRoute(tool_profile="none"))[1]
+    else:
+        assert not turn("Order histroy")[1]
     assert turn("Order history")[1] == [SITE + "/help", SITE + "/orders/history"]
     check()
 
