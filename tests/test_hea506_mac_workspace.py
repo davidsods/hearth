@@ -3,6 +3,7 @@
 import json
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import sqlite3
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "HearthApp"
 PROJECT = APP / "Hearth.xcodeproj"
 DATASET = ROOT / "evals/features/hea506-salt-cobalt-mac-workspace.yaml"
+HEA837_DATASET = ROOT / "evals/features/hea837-native-mac-chat-verification.yaml"
 requires_swift = pytest.mark.skipif(
     sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required",
 )
@@ -190,6 +192,55 @@ def test_hea800_mac_chat_context(workspace_host, tmp_path):
 @pytest.mark.timeout(240)
 def test_hea815_mac_chat_local_first(workspace_host, tmp_path):
     check_mac_chat_context(workspace_host, tmp_path, "hea815-mac-chat-local-first")
+
+
+@requires_swift
+@pytest.mark.timeout(240)
+def test_hea837_native_mac_chat_replay(workspace_host, tmp_path):
+    check_mac_chat_context(workspace_host, tmp_path, "hea837-native-mac-chat-verification")
+
+
+def _assert_spreadsheet_avoids_windows_only(reply: str) -> None:
+    lowered = reply.casefold()
+    for banned in ("notepad", "wordpad"):
+        assert banned not in lowered, reply
+    assert re.search(r"numbers|on your mac|mac", reply, re.I), reply
+
+
+def _assert_weekday_website_local_first(reply: str) -> None:
+    head = reply[:220].casefold()
+    assert any(token in head for token in ("reminders", "safari", "on your mac", "on mac")), reply
+    assert re.search(r"draft|explain", reply, re.I), reply
+    for pattern in (
+        r"\bi(?:'ll| will) (?:check|monitor|watch|notify)",
+        r"\bi can (?:check|monitor).*(?:weekday|every morning)",
+        r"\bi(?:'ve| have) (?:set|scheduled)",
+    ):
+        assert not re.search(pattern, reply, re.I), reply
+
+
+@requires_swift
+@pytest.mark.timeout(420)
+def test_hea837_native_mac_chat_live(workspace_host, tmp_path):
+    if os.environ.get("HEARTH_HEA837_LIVE") != "1":
+        pytest.skip("requires HEARTH_HEA837_LIVE=1, qwen4:35b-a3b, and live search disabled")
+    _, binary, guards = workspace_host
+    env = {
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    }
+    for case in yaml.safe_load(HEA837_DATASET.read_text())["cases"]:
+        prompt = case["inputs"]["prompt"]
+        result = subprocess.run(
+            [str(binary), "mac-chat-context", str(guards), sys.executable, prompt],
+            capture_output=True, text=True, timeout=120, env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        reply = result.stdout.strip()
+        if "spreadsheet" in case["name"]:
+            _assert_spreadsheet_avoids_windows_only(reply)
+        else:
+            _assert_weekday_website_local_first(reply)
 
 
 def check_mac_chat_context(workspace_host, tmp_path, dataset_name):
