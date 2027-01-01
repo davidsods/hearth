@@ -40,6 +40,7 @@ def quit_harness(tmp_path_factory):
 @pytest.mark.parametrize(("dataset", "shipped_defaults"), [
     pytest.param("hea762-mac-quit-with-sheet-open", False, id="hea762-dialog-and-drafts"),
     pytest.param("hea819-mac-quit-draft-restoration", True, id="hea819-shipped-defaults"),
+    pytest.param("hea838-mac-quit-draft-verification", True, id="hea838-recorded-reply"),
 ])
 def test_quit_with_dialog_and_restore_drafts(tmp_path, quit_harness, dataset, shipped_defaults):
     case = yaml.safe_load((ROOT / "evals/features" / f"{dataset}.yaml").read_text())["cases"][0]

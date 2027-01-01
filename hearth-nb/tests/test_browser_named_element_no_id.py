@@ -236,6 +236,9 @@ def test_checkbox_sensitive_identity_form_and_destination(markup, step):
     ('<aside popover id="policy"><div><template shadowrootmode="open"><a href="/login">Portal</a></template></div></aside>', "Sign in"),
     ('<aside popover id="policy"><div><template shadowrootmode="open"><input name="delete_account"></template></div></aside>', "account change"),
     ('<aside popover id="policy"><div><template shadowrootmode="closed"><a href="/login">Portal</a></template></div></aside>', "unclear step"),
+    ('<aside popover id="policy"><div><template shadowrootmode="open"><form action="/login"></form></template></div></aside>', "Sign in"),
+    ('<aside popover id="policy"><form><button formaction="/submit">Continue</button></form></aside>', "submit"),
+    ('<aside popover id="policy"><a href="http://[">Details</a></aside>', "unclear step"),
 ])
 def test_returns_popover_opens_only_after_safety_checks(panel, closure):
     async def exercise():
@@ -248,6 +251,41 @@ def test_returns_popover_opens_only_after_safety_checks(panel, closure):
             else:
                 assert not result.is_error and "returns is open" in str(result)
                 assert "Unused items" in browser.page.text
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("already_open", [False, True], ids=["duplicate-panel-id", "already-open"])
+def test_returns_requires_one_initially_closed_native_panel(already_open):
+    async def exercise():
+        markup = PANEL + POLICY + ("" if already_open else POLICY)
+        async with live_page(markup, "Open {url} and click Returns.") as (browser, opened, click):
+            assert "label:returns" in str(opened)
+            if already_open:
+                await browser._page.locator("#policy").evaluate("panel => panel.showPopover()")
+            result = await click("label:returns")
+            assert result.is_error and "Manual step:" in str(result) and "unclear step" in str(result)
+            assert await browser._page.locator(":popover-open").count() == int(already_open)
+
+    asyncio.run(exercise())
+
+
+def test_care_instructions_opens_only_the_visible_buttons_shadow_popover():
+    markup = """
+        <button type="button" style="opacity:0" popovertarget="care">Care instructions</button>
+        <aside id="care" popover>Old instructions</aside>
+        <div><template shadowrootmode="open">
+          <button type="button" popovertarget="care">Care instructions</button>
+          <aside id="care" popover>Wipe with a damp cloth.</aside>
+        </template></div>
+    """
+
+    async def exercise():
+        async with live_page(markup, 'Open {url} and click "Care instructions".', path="/care") as (browser, opened, click):
+            assert "label:care instructions" in str(opened)
+            result = await click("label:care instructions")
+            assert not result.is_error and "care instructions is open" in str(result)
+            assert await browser._page.locator(":popover-open").all_text_contents() == ["Wipe with a damp cloth."]
 
     asyncio.run(exercise())
 
@@ -276,13 +314,22 @@ def test_two_returns_buttons_keep_both_panels_closed():
     asyncio.run(exercise())
 
 
-def test_live_duplicate_entirely_blocks_the_click():
+@pytest.mark.parametrize("popover", [False, True], ids=["checkbox", "popover"])
+def test_live_duplicate_entirely_blocks_the_click(popover):
     async def exercise():
-        async with live_page(BOX, "Open {url} and tick Alder Lamp.") as (browser, opened, click):
-            assert TARGET in str(opened)
-            await browser._page.evaluate("() => document.body.append(document.querySelector('label').cloneNode(true))")
-            assert "Which one do you mean?" in str(await click())
-            assert await checked(browser) == [False, False]
+        markup, prompt, target, duplicate = (
+            (PANEL + POLICY, "Open {url} and click Returns.", "label:returns",
+             (PANEL + POLICY).replace('"policy"', '"second"')) if popover else
+            (BOX, "Open {url} and tick Alder Lamp.", TARGET, BOX)
+        )
+        async with live_page(markup, prompt) as (browser, opened, click):
+            assert target in str(opened)
+            await browser._page.evaluate("markup => document.body.insertAdjacentHTML('beforeend', markup)", duplicate)
+            assert "Which one do you mean?" in str(await click(target))
+            if popover:
+                assert await browser._page.locator(":popover-open").count() == 0
+            else:
+                assert await checked(browser) == [False, False]
 
     asyncio.run(exercise())
 
