@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T17:14:36.298994+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T17:14:50.534111+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "d89818d4264e9fa95475b7479248f89d3de883be",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-441 slice: Local PDF forms: turn on filling PDF forms from saved details by default, once its cases pass"
+  "why": "HEA-441 slice: Local PDF forms: turn on filling PDF forms from saved details by default, once its cases pass",
+  "worker": "codex"
 }
