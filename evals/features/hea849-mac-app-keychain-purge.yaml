@@ -1,0 +1,29 @@
+# The native Keychain check seeds these synthetic items at the fake Security boundary.
+name: hea849-mac-app-keychain-purge
+cases:
+  - name: hea849-reset-purges-only-owned-keychain-items
+    inputs:
+      prompt: "What color are ripe plums?"
+    metadata:
+      source: HEA-849
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ripe plums can be purple."
+      keychain:
+        removed:
+          - {service: com.hearth.app.local-passwords, account: 00000000-0000-4000-8000-000000000001}
+          - {service: com.hearth.app.local-passwords, account: 00000000-0000-4000-8000-000000000002}
+          - {service: com.hearth.app.settings-passwords, account: 00000000-0000-4000-8000-000000000003}
+          - {service: com.hearth.app.settings-passwords, account: 00000000-0000-4000-8000-000000000004}
+          - {service: com.hearth.app.chat-history, account: aes-gcm-v1}
+        preserved:
+          - {service: com.hearth.app.chat-history, account: unrelated-key}
+          - {service: com.example.other, account: 00000000-0000-4000-8000-000000000001}
+          - {service: com.hearth.app.local-passwords, account: 00000000-0000-4000-8000-000000000001, group: TESTTEAM.shared}
+          - {service: com.hearth.app.settings-passwords, account: 00000000-0000-4000-8000-000000000003, synchronizable: true}
+          - {service: com.hearth.app.local-passwords, account: 00000000-0000-4000-8000-000000000001, dataProtection: false}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ripe plums can be purple."
