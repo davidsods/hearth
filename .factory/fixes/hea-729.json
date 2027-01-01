@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T15:51:51.634591+00:00",
+  "base": "b0114c52b1f04e2ce52450c9c86c6b82dc7b42d8",
+  "branch": "fix/hea-729",
+  "done_when": "A synthetic inbound direct message from an explicitly allowlisted handle reaches the shared hearth-nb chat entry under an iMessage-specific conversation ID and the recording transport captures its reply only for that same handle. Missing allowlists, unknown senders, group messages, and self-originated messages are dropped before chat or delivery. The reply transport takes its destination from the validated inbound envelope. Returning an iMessage reply from chat cannot mark an approval prompt as delivered. The eval exercises the real adapter with synthetic inputs, and focused pytest verifies sender rejection, reply destination binding, and that a third-party text request followed by yes cannot send when no approval preview was delivered. The channel stays inactive in normal startup. Remaining work includes runtime configuration, live macOS inbound capture and reply delivery, recipient-and-body preview delivery and explicit third-party approval, and verification of memory and tool parity with Mac chat. Change only: hearth-nb/src/hearth_nb/channels/imessage.py, hearth-nb/src/hearth_nb/app.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, hearth-nb/tests/test_hea729_imessage_channel.py, evals/features/hea729-imessage-channel-nb.yaml. Add a NEW eval case at evals/features/hea729-imessage-channel-nb.yaml naming HEA-729. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T15:51:51.610080+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-729 slice: iMessage: receive and reply to Hearth conversations over iMessage in hearth-nb"
+}
