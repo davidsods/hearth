@@ -176,7 +176,7 @@ _NOTE_FUNC = r"(?:and|for|into|to|as|more|less|please|briefly|concisely|formally
 _NOTE_REFERENCE = re.compile(
     rf"[\s,]*(?:(?:of|for|on|about)\s+)?(?:"
     rf"(?:this|that|these|those|the|my|following)\s+(?:following\s+)?{_NOTE_NOUNS}\b(?!\s+(?:in|on|from|inside|within)\b)"
-    rf"|(?:this|that|these|those|it|following|below|above)\b(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
+    rf"|(?:(?:the\s+)?following|this|that|these|those|it|below|above)\b(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
     re.IGNORECASE,
 )
 _NOTE_HEAD_MAX = 400

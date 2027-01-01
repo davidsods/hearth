@@ -182,7 +182,9 @@ import Foundation
         let body = "Team picnic is Saturday at noon."
         for request in [
             "Would you be able to summarize this note?", "Can I get a summary of this note?",
-            "Summarize this note and keep the label '[Time: as written]':",
+            "Summarize this note and keep the label '[Time: as written]':", "Would you mind summarizing this note?",
+            "Please draft a summary of the following:", "Summarize this note and keep the label [Time: as written]:",
+            "Summarize this note and keep the label\t'Time: as written':",
         ] {
             _ = try await send([.init(role: "user", content: "\(request)\n\(body)")])
             let row = rows()[1]["content"]!
@@ -192,6 +194,21 @@ import Foundation
             let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
             precondition(head == request && lines[start + 1] == body && lines.count == start + 3, request)
         }
+        // Ordinary chat reaches Ollama unchanged and promptly, live and replayed, even when quote-heavy.
+        let began = Date()
+        let chats = [
+            "Can you summarize notes in this app?\nI’m comparing it with TextEdit.",
+            "Can you summarize the notes in this app?\nI’m comparing it with TextEdit.",
+            "Do you want a summary?\nI can send one later.",
+            String(repeating: "\"a\" ", count: 90) + "\nhello",
+            "Can you " + String(repeating: "\"a:b\" ", count: 40) + "\nhello",
+        ]
+        for chat in chats {
+            let msg = FirstLocalChatMessage(role: "user", content: chat)
+            _ = try await send([msg, .init(role: "assistant", content: "Done."), .init(role: "user", content: "ok")])
+            precondition(rows()[1]["content"] == chat && bodies.last!["tools"] == nil, chat)
+        }
+        precondition(Date().timeIntervalSince(began) < 5)
         let past = FirstLocalChatMessage(role: "user", content: "Summarized my notes yesterday.\nI can send them later.")
         _ = try await send([past])
         precondition(rows()[1]["content"] == past.content)
