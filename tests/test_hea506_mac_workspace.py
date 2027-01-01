@@ -167,6 +167,7 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
 
 @pytest.fixture
 def contact_log_case():
+    # The feature eval checks the reply. This pytest case checks chat visibility and redacted logs.
     dataset = ROOT / "evals/features/hea806-mac-chat-log-redaction.yaml"
     return yaml.safe_load(dataset.read_text())["cases"][0]
 
