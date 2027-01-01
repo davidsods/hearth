@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T13:27:08.107564+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T13:27:21.413670+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "2fd2d4817cadd5d696db84c1188cca03fa2d16cb",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-751 slice: Connections: on disconnect, ask whether to keep what Hearth learned from that service"
+  "why": "HEA-751 slice: Connections: on disconnect, ask whether to keep what Hearth learned from that service",
+  "worker": "codex"
 }
