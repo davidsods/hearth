@@ -416,6 +416,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_TELEGRAM_PAIRING", FlagKind.OPT_IN_STRICT, False, "HEA-511"),
     FlagSpec("HEARTH_NB_MAC_CHECKS_ENABLED", FlagKind.OPT_IN_STRICT, True, "HEA-509",
              default_on_approval="HEA-775"),
+    FlagSpec("HEARTH_NB_MAC_STOP_ALL_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-747"),
     FlagSpec("HEARTH_NB_EVENT_TRIGGERS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-492"),
     FlagSpec("HEARTH_NB_PAGE_SAVE_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-428"),
     FlagSpec("HEARTH_NB_IMAGE_TOOLKIT_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-545"),

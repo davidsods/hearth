@@ -831,6 +831,110 @@ async def _run_stop_all_browser_prefetch(prompt: str, data_dir: Path) -> str:
     return "Stop All interrupted browser prefetch and closed the page."
 
 
+async def run_mac_stop_all_scenario(prompt: str, data_dir: Path) -> str:
+    """Drive two real chat turns with a browser edge and a scripted model reply."""
+    from unittest.mock import patch
+
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb import mac_checks
+    from hearth_nb.app import chat, load_settings
+    from hearth_nb.browser.backend import (
+        FakeBrowserBackend, reset_browser_backend_for_tests, set_browser_backend_for_tests,
+    )
+    from hearth_nb.browser.tools import BrowserOpenTool, BrowserReadTool
+    from hearth_nb.eval_recorded_reply import EvalRecordedStep, arm_eval_script, reset_eval_script
+    from hearth_nb.runtime_control import mac_stop_all
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.store.db import drop_hearth_db_handle
+    from hearth_nb.turn_policy import TurnRoute
+
+    opened = asyncio.Queue()
+    follow_up = asyncio.Event()
+
+    class Browser(FakeBrowserBackend):
+        async def open_url(self, url, *, tool, scope):
+            page = await super().open_url(url, tool=tool, scope=scope)
+            assert page is self.page and page is not None
+            opened.put_nowait(url)
+            await asyncio.Event().wait()
+
+    class ReadPage(BrowserReadTool):
+        async def execute(self):
+            follow_up.set()
+            return await super().execute()
+
+    backend = Browser()
+
+    async def turn(chat_id):
+        registry = ToolRegistry()
+        registry.register(BrowserOpenTool())
+        registry.register(ReadPage())
+        token = arm_eval_script([
+            EvalRecordedStep(tool_name="browser_open", tool_arguments={"url": "https://example.com/page"}),
+            EvalRecordedStep(tool_name="browser_read"),
+            EvalRecordedStep(content="Done"),
+        ])
+        try:
+            return await chat(prompt, settings=settings, chat_id=chat_id, registry=registry,
+                              turn_route=TurnRoute(tool_allowlist=frozenset(registry.tool_names)))
+        finally:
+            reset_eval_script(token)
+
+    db = data_dir / "hearth.db"
+    flag = "HEARTH_NB_MAC_STOP_ALL_ENABLED"
+    try:
+        with block_non_loopback_connects(), patch.dict(os.environ, {
+            "HOME": str(data_dir),
+            "XDG_CONFIG_HOME": str(data_dir),
+            "HEARTH_DATA_DIR": str(data_dir),
+            "HEARTH_HEARTH_DB": str(db),
+            "HEARTH_NB_BROWSER_ENABLED": "1",
+            "HEARTH_NB_MAC_CHECKS_ENABLED": "1",
+            "HEARTH_WEB_RESEARCH_ENABLED": "0",
+            "HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED": "0",
+            "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:1/v1",
+            "HEARTH_EGRESS_EVAL_MODE": "1",
+        }):
+            os.environ.pop(flag, None)
+            reload_settings()
+            settings = load_settings()
+            store = mac_checks.CheckStore(data_dir)
+            check = mac_checks.Check("synthetic", "on", "19:00", "09:00", "test", "Test", "2030-01-01")
+            store.save(check)
+            set_browser_backend_for_tests(backend)
+            turns = [asyncio.create_task(turn(chat_id)) for chat_id in ("stop-one", "stop-two")]
+            try:
+                async with asyncio.timeout(15):
+                    for _ in turns:
+                        assert await opened.get() == "https://example.com/page"
+                    page = backend.page
+                    disabled = await mac_stop_all(settings)
+                    assert not disabled.enabled and disabled.drained_turns == 0
+                    assert disabled.mac_checks_paused is None and store.get(check.chat) == check
+                    assert all(not task.cancelling() and not task.done() for task in turns)
+                    assert backend.page is page and page is not None
+
+                    os.environ[flag] = "1"
+                    stopped = await mac_stop_all(settings)
+                    assert stopped.enabled and stopped.drained_turns == 2
+                    assert stopped.mac_checks_paused == 1
+                    assert all(task.cancelled() for task in turns)
+                    assert backend.page is None and not follow_up.is_set()
+                    idle = await mac_stop_all(settings)
+                    assert idle.drained_turns == 0 and idle.mac_checks_paused == 0
+            finally:
+                for task in turns:
+                    if not task.done() and not task.cancelling():
+                        task.cancel()
+                await asyncio.gather(*turns, return_exceptions=True)
+    finally:
+        reset_browser_backend_for_tests()
+        drop_hearth_db_handle(db)
+        reload_settings()
+    return "Mac Stop All drained two turns, closed the browser, skipped the follow-up, and drained zero when idle."
+
+
 def _run_office_slides_scenario(directory: Path, scenario: dict[str, Any]) -> str:
     from unittest.mock import patch
 
@@ -947,6 +1051,11 @@ async def run_nb_full_agent_turn(
         with TemporaryDirectory(prefix="hearth-composer-eval-") as directory:
             await run_mac_composer_idle_scenario(Path(directory))
         return HearthEvalOutput(reply="Composer activity paused and resumed background work.")
+
+    if meta.get("mac_stop_all"):
+        with TemporaryDirectory(prefix="hearth-mac-stop-all-eval-") as directory:
+            reply = await run_mac_stop_all_scenario(prompt, Path(directory))
+        return HearthEvalOutput(reply=reply)
 
     if meta.get("stop_all_browser_prefetch"):
         with TemporaryDirectory(prefix="hearth-stop-all-eval-") as directory:

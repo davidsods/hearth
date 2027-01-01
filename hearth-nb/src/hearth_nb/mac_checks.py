@@ -185,6 +185,12 @@ class CheckStore:
         return self._write("INSERT OR IGNORE INTO mac_checks VALUES (?,?)",
                            (check.chat, json.dumps(asdict(check)))) == 1
 
+    def pause_enabled(self) -> int:
+        return self._write(
+            "UPDATE mac_checks SET body=json_set(body, '$.state', 'paused', '$.note', '') "
+            "WHERE json_extract(body, '$.state')='on'"
+        )
+
     def remove(self, chat: str) -> None:
         self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
 
@@ -261,21 +267,31 @@ class CheckStore:
 
     def publish(self, now: datetime) -> None:
         """Write what the app shows. A reader sees the old file or the new one, never half of one."""
-        for table, column in (("mac_check_updates", "created_s"), ("mac_check_runs", "at_s")):
-            self._write(f"DELETE FROM {table} WHERE {column}<?", (now.timestamp() - _KEEP_UPDATES_S,))
-        checks = [{"chat": c.chat, "state": c.state, "summary": _rule(c), "note": c.note, "can_resume": c.state == "paused" or c.note == _CALENDAR_CHANGED,
-                   "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
-        updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"],
-                    # Early-meeting Debug only tracks calendar runs.
-                    "run": None if row["day"].startswith(REMINDER_DAY_PREFIX) else run_id(row["chat"], row["day"])}
-                   for row in self._rows("SELECT * FROM mac_check_updates ORDER BY created_s")]
-        body = json.dumps({"checks": checks, "updates": updates})
-        if self._path.exists() and self._path.read_text() == body:
-            return
-        pending = self._path.with_suffix(f".{os.getpid()}.tmp")
-        pending.touch(mode=0o600)
-        pending.write_text(body)
-        pending.replace(self._path)
+        with self._db.lock:
+            for table, column in (("mac_check_updates", "created_s"), ("mac_check_runs", "at_s")):
+                self._write(f"DELETE FROM {table} WHERE {column}<?", (now.timestamp() - _KEEP_UPDATES_S,))
+            checks = [{"chat": c.chat, "state": c.state, "summary": _rule(c), "note": c.note, "can_resume": c.state == "paused" or c.note == _CALENDAR_CHANGED,
+                       "next": _next_line(c, now) if c.state == "on" else ""} for c in self.all()]
+            updates = [{"id": f"{row['chat']}/{row['day']}", "chat": row["chat"], "text": row["text"],
+                        # Early-meeting Debug only tracks calendar runs.
+                        "run": None if row["day"].startswith(REMINDER_DAY_PREFIX) else run_id(row["chat"], row["day"])}
+                       for row in self._rows("SELECT * FROM mac_check_updates ORDER BY created_s")]
+            body = json.dumps({"checks": checks, "updates": updates})
+            if self._path.exists() and self._path.read_text() == body:
+                return
+            pending = self._path.with_suffix(f".{os.getpid()}.tmp")
+            pending.touch(mode=0o600)
+            pending.write_text(body)
+            pending.replace(self._path)
+
+
+def pause_enabled_checks(settings: Any) -> int:
+    """Persist the Stop All pause and refresh the Mac cards."""
+    store = CheckStore(settings.data_dir)
+    paused = store.pause_enabled()
+    if paused:
+        store.publish(datetime.fromtimestamp(clock(), local_zone()))
+    return paused
 
 
 def _chosen_calendar() -> tuple[str, str]:
@@ -468,6 +484,8 @@ def _apply(
 ) -> tuple[str, Literal["changed", "unchanged"]]:
     if check is None:
         return "There's no check in this chat. Tell me what you'd like a heads-up about.", "unchanged"
+    if action == "approve" and check.state == "paused":
+        return 'This check is paused. Say "resume" to turn it back on.', "unchanged"
     if action in ("approve", "resume"):
         if action == "resume" and check.state == "proposed":
             return "This check is waiting for your OK. Say \"turn it on\" or \"leave it off\".", "unchanged"
@@ -536,6 +554,10 @@ def tick(settings: Any) -> None:
             after = replace(check, done_day=check.next_day, next_day=now.date().isoformat(), retry_at=0, note=missed)
             steps = [("decision", "missed")]
         elif check.next_day == now.date().isoformat() and now.timestamp() >= max(_slot(now.date(), check.at, now.tzinfo).timestamp(), check.retry_at):
+            # A previous calendar read may have blocked while Stop All paused
+            # the remaining checks from this tick's snapshot.
+            if store.get(check.chat) != check:
+                continue
             try:
                 update, problem, source = _look(check, now)
             except Exception:
