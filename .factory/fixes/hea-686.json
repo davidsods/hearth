@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T13:41:57.824333+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T13:42:11.072795+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "996154ff9c53833fdaa9c9255ae3d390710f4e4e",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-686 slice: Photos: verify pictures are never sent to a remote model"
+  "why": "HEA-686 slice: Photos: verify pictures are never sent to a remote model",
+  "worker": "codex"
 }
