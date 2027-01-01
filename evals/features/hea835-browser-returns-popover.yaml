@@ -1,0 +1,32 @@
+name: hea835-browser-returns-popover
+cases:
+  - name: opens-the-returns-popover-from-a-button-without-an-id
+    inputs:
+      prompt: "Go to LOCAL_BROWSER_EVAL_BASE/returns.policy and click 'Returns'. Tell me what opened."
+    metadata:
+      source: HEA-835
+      area: tools
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED: true
+      ci_skip_hermetic: true
+      expected_skip_reason: Requires local Chromium and Ollama. The focused pytest covers live DOM state.
+      browser_eval_pages:
+        /returns.policy: |
+          <h1>Shop policies</h1>
+          <button type="button" popovertarget="policy">Returns</button>
+          <aside id="policy" popover>Unused items may be returned within thirty days.</aside>
+      browser_benchmark:
+        gets: [/returns.policy]
+        gets_once: [/returns.policy]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_click]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links, browser_click]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['returns', 'open']
+      - Hea282BrowserToolResultCheck:
+          expect:
+            browser_click:
+              status: ok
+              result_contains: ['returns is open']
