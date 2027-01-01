@@ -158,40 +158,28 @@ def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> s
     )
 
 
-_NOTE_VERB = r"(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proofread|tl;?dr)\b"
 _NOTE_ADV = r"(?:(?:just|also|\w+ly)\s+)*"
 _NOTE_LEAD = (
-    r"(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+be\s+able\s+to)?"
-    r"|(?:i|we)\s+(?:need|want)\s+you\s+to|i(?:'d|\s+would)\s+like\s+(?:you\s+)?to|help(?:\s+me)?|and|then)"
+    r"(?:(?:please|kindly|and|then|help(?:\s+me)?|(?:can|could|would|will)\s+(?:you|i|we)(?:\s+be\s+able\s+to)?"
+    r"|(?:i|we)\s+(?:need|want)\s+you\s+to|i(?:'d|\s+would)\s+like\s+(?:you\s+)?to)[,\s]+)*"
 )
-_NOTE_NOUN = (
-    r"(?:provide|give|write|draft|make|need|want|get)\s+(?:me\s+)?(?:an?\s+)?(?:\w+\s+)?"
-    r"(?:summary|tl;?dr|rewrite|paraphrase)"
-)
-# "Rewrite is a command ..." names the word; it does not ask for the transform.
-_NOTE_NOT_SUBJECT = (
-    r"(?![ \t]+(?:is|are|was|were|means|does|did|has|had|will|would|can|could|should"
-    r"|command|function|option|button|tool|feature)\b)"
-)
-_NOTE_VERB_ING = r"(?:summari[sz]ing|rewriting|rephrasing|paraphrasing|condensing|shortening|proofreading)"
-_NOTE_DIRECT = re.compile(rf"\s*{_NOTE_ADV}{_NOTE_VERB}{_NOTE_NOT_SUBJECT}", re.IGNORECASE)
-_NOTE_ASK = re.compile(
-    rf"\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|(?:would|do)\s+you\s+mind\s+{_NOTE_ADV}{_NOTE_VERB_ING}|{_NOTE_NOUN})",
+_NOTE_VERB = r"(?:summari[sz]e|rewrite|tl;?dr)\b"
+_NOTE_NOUN = r"(?:provide|give|write|draft|make|get|have|need|want)(?:\s+me)?(?:\s+an?)?(?:\s+\w+)?\s+(?:summary|tl;?dr|rewrite)\b"
+# A complete request: lead words, the verb or noun form, then nothing or a reference to the note.
+_NOTE_REQUEST = re.compile(
+    rf"(?:(?:would|do)\s+you\s+mind\s+{_NOTE_ADV}(?:summari[sz]ing|rewriting)\b|{_NOTE_LEAD}{_NOTE_ADV}(?:{_NOTE_VERB}|{_NOTE_NOUN}))",
     re.IGNORECASE,
 )
-# Words before the request verb that make the line a question or a statement about rewriting.
-_NOTE_NOT_REQUEST = re.compile(
-    r"\b(?:how|why|explain|teach|learn\w*|whether|if|tell|ask|wonder|know|should|forgot|forget|forgotten"
-    r"|remember\w*|plan\w*|meant|hope\w*|wish\w*|tried|try|trying|(?:need|want|have|got)\s+to)\b",
+_NOTE_REFERENCE = re.compile(
+    r"\b(?:this|that|these|those|following|below|above|it|the\s+(?:note|text|passage|paragraph|message|email|article))\b",
     re.IGNORECASE,
 )
-_NOTE_POLITE_QUESTION = re.compile(r"\s*(?:please|kindly|(?:can|could|would|will)\s+(?:you|i|we)|do\s+you\s+mind)\b", re.IGNORECASE)
 _NOTE_HEAD_MAX = 400
 _CLOSING_QUOTE = {'"': '"', "“": "”", "'": "'", "‘": "’"}
 
 
 def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
-    """Split at the first newline, or the first colon outside quotes, parentheses, times and URLs."""
+    """Split at the first newline, or the first colon outside quotes, brackets, times and URLs."""
     close, depth = "", 0
     for i in range(min(len(text), _NOTE_HEAD_MAX)):
         ch, prev = text[i], text[i - 1] if i else " "
@@ -203,9 +191,9 @@ def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
                 close = ""
         elif ch in _CLOSING_QUOTE and (ch not in "'‘" or (prev in " ([" and nxt not in " \t\r")):
             close = _CLOSING_QUOTE[ch]
-        elif ch == "(":
+        elif ch in "([":
             depth += 1
-        elif ch == ")":
+        elif ch in ")]":
             depth = max(0, depth - 1)
         elif ch == ":" and not depth:
             if (prev.isdigit() and nxt.isdigit()) or (prev.isalpha() and text[i + 1 : i + 3] == "//"):
@@ -217,12 +205,11 @@ def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
 
 
 def _is_note_request(head: str) -> bool:
-    if head.rstrip().endswith("?") and not _NOTE_POLITE_QUESTION.match(head):
+    match = _NOTE_REQUEST.match(head)
+    if not match:
         return False
-    if _NOTE_DIRECT.match(head):
-        return True
-    ask = _NOTE_ASK.search(head)
-    return bool(ask) and not _NOTE_NOT_REQUEST.search(head[: ask.start()])
+    tail = head[match.end() :]
+    return not tail.strip() or bool(_NOTE_REFERENCE.search(tail))
 
 
 def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:

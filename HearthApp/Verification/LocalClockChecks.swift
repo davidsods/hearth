@@ -134,8 +134,8 @@ import Foundation
             let nonce = lines[start].dropFirst("HEARTH_UNTRUSTED_PAGE_START:".count)
             precondition(lines.last == "HEARTH_UNTRUSTED_PAGE_END:\(nonce)")
             precondition(lines[(start + 1)...].dropLast().joined(separator: "\n") == fixture.note)
-            let head = lines[..<start].joined(separator: "\n")
-            precondition(head.hasPrefix(fixture.request!) && !head.contains(fixture.note!.prefix(20)))
+            // The complete request, then exactly the wrapper header: no extra text before it.
+            precondition(content.hasPrefix("\(fixture.request!)\n\nContent from pasted-note:\n\nHEARTH_UNTRUSTED_PAGE_START:"))
         }
         defaults.set(true, forKey: OllamaService.macPastedNoteFlag)
         if live {
