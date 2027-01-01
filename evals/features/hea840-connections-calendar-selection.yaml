@@ -1,0 +1,20 @@
+# The native Connections accessibility test drives this case with synthetic calendars.
+name: hea840-connections-calendar-selection
+cases:
+  - name: hea840-choose-one-calendar-in-connections
+    inputs:
+      prompt: "Synthetic chat for connection settings."
+    metadata:
+      source: HEA-840
+      nb_hermetic_router_intent: question_no_tools
+      calendars:
+        - {id: synthetic-family, label: Family}
+        - {id: synthetic-studio, label: Studio}
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

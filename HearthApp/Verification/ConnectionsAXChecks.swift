@@ -10,6 +10,7 @@ struct ConnectionsAXChecks {
         let files: Files?
         let calendarEmail: CalendarEmail?
         let defaultRows: DefaultRows?
+        let calendars: [ConnectionScopes.Calendar]?
 
         struct DefaultRows: Decodable {
             let wholeServiceFlag, personalSourcesFlag: String
@@ -94,6 +95,8 @@ struct ConnectionsAXChecks {
         var folderRequests = 0
         var personalRequests: [PersonalConnection] = []
         var notesPermission: FirstLaunchOutcome = .denied
+        let fallbackCalendar = ConnectionScopes.Calendar(id: "synthetic-calendar", label: "Work")
+        var calendars = fixture.calendars ?? [fallbackCalendar]
         func makeView() -> NSHostingView<AnyView> {
             NSHostingView(rootView: AnyView(MacWorkspace(store: store, chooseFolders: {
                 folderRequests += 1
@@ -102,11 +105,11 @@ struct ConnectionsAXChecks {
                 personalRequests.append(source)
                 // Contacts already has access. Only an explicit Connect may use that grant.
                 return source == .contacts ? .connected : notesPermission
-            }) { service, request in
+            }, listCalendars: { calendars }) { service, request in
                 if request {
                     // Only the Connect button may ask macOS; the answer persists like a real grant.
                     precondition(granting != nil && (service == .notifications ||
-                                 ((fixture.calendarEmail != nil || fixture.defaultRows != nil) &&
+                                 ((fixture.calendarEmail != nil || fixture.defaultRows != nil || fixture.calendars != nil) &&
                                   (service == .calendar || service == .email))), "Inspecting Connections must never request access")
                     requests.append(service)
                     if pauseRequest { await withCheckedContinuation { resumeRequest = $0 } }
@@ -235,7 +238,7 @@ struct ConnectionsAXChecks {
             precondition(requests.isEmpty && personalRequests.isEmpty && folderRequests == 0)
             return
         }
-        if fixture.files != nil || fixture.personalSources != nil || fixture.calendarEmail != nil || fixture.defaultRows != nil {
+        if fixture.files != nil || fixture.personalSources != nil || fixture.calendarEmail != nil || fixture.defaultRows != nil || fixture.calendars != nil {
             let fm = FileManager.default
             let data = HearthPaths.shared.dataDirectory.resolvingSymlinksInPath()
             precondition(data.path.hasPrefix(root.resolvingSymlinksInPath().path + "/"))
@@ -252,6 +255,71 @@ struct ConnectionsAXChecks {
             try indexContents.write(to: database)
             try JSONEncoder().encode([String(getpid()), database.path])
                 .write(to: data.appendingPathComponent("connection-scopes-runtime.json"))
+            if let choices = fixture.calendars {
+                let first = choices[0]
+                let chosen = choices[1]
+                let scopesFile = ConnectionScopes.file(in: support)
+                var legacy = ConnectionScopes()
+                legacy.calendarChoice = .wholeService(true)
+                try legacy.save(in: support)
+                let original = try Data(contentsOf: scopesFile)
+
+                func expect(_ wanted: [String], absent: [String] = []) async {
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    var seen: [String] = []
+                    repeat {
+                        view.layoutSubtreeIfNeeded()
+                        seen = accessibilityText(view)
+                        if wanted.allSatisfy({ line in seen.contains { $0.contains(line) } }) &&
+                            absent.allSatisfy({ line in !seen.contains { $0.contains(line) } }) { return }
+                        await Task.yield()
+                    } while ContinuousClock.now < deadline
+                    preconditionFailure("Expected \(wanted) without \(absent). Saw \(seen)")
+                }
+                try await navigate(connections: true)
+                await expect(["Calendar=Disconnected", "Choose a calendar to finish Calendar setup.",
+                              "AXButton:Connect Calendar"], absent: [first.label, chosen.label])
+                precondition(requests.isEmpty)
+
+                granting = .connected
+                precondition(press("Connect Calendar", in: view))
+                await expect(["AXButton:" + first.label, "AXButton:" + chosen.label])
+                precondition(requests == [.calendar])
+                let beforeSelection = try Data(contentsOf: scopesFile)
+                precondition(beforeSelection == original, "Mac permission alone changed the saved choice")
+                precondition(press(chosen.label, in: view))
+                await expect(["Calendar=" + chosen.label, "AXButton:Change Calendar"], absent: ["AXButton:" + first.label])
+                let selected = try Data(contentsOf: scopesFile)
+                let json = try JSONSerialization.jsonObject(with: selected) as! [String: Any]
+                precondition(json["calendar"] as? [String: String] == ["id": chosen.id, "label": chosen.label])
+
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect(["Calendar=" + chosen.label, "AXButton:Disconnect Calendar"])
+                precondition(requests == [.calendar])
+
+                precondition(press("Change Calendar", in: view))
+                await expect(["AXButton:Cancel", "AXButton:" + first.label])
+                precondition(press("Cancel", in: view))
+                await expect(["Calendar=" + chosen.label, "AXButton:Change Calendar"], absent: ["AXButton:" + first.label])
+                let afterCancel = try Data(contentsOf: scopesFile)
+                precondition(afterCancel == selected)
+
+                calendars = [first]
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect(["Calendar=" + chosen.label, "The saved calendar is unavailable."])
+                let afterRemoval = try Data(contentsOf: scopesFile)
+                precondition(afterRemoval == selected)
+
+                precondition(press("Disconnect Calendar", in: view))
+                try await navigate(connections: false)
+                try await navigate(connections: true)
+                await expect(["Calendar=Disconnected", "AXButton:Connect Calendar"],
+                             absent: ["AXButton:Disconnect Calendar", "Calendar=" + chosen.label])
+                precondition(ConnectionScopes.load(in: support).calendarChoice == nil)
+                return
+            }
             if let flags = fixture.defaultRows {
                 let preferences = UserDefaults.standard
                 let arguments = preferences.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -265,7 +333,7 @@ struct ConnectionsAXChecks {
                 let scopesFile = ConnectionScopes.file(in: support)
                 func labels(_ names: [String], connected: Bool = false) -> [String] {
                     names.flatMap {
-                        ["\($0)=\(connected ? "Connected" : "Disconnected")",
+                        ["\($0)=\(connected ? ($0 == "Calendar" ? fallbackCalendar.label : "Connected") : "Disconnected")",
                          "AXButton:\(connected ? "Disconnect" : "Connect") \($0)"]
                     }
                 }
@@ -312,6 +380,10 @@ struct ConnectionsAXChecks {
 
                 for (index, name) in services.enumerated() {
                     precondition(press("Connect " + name, in: view), "Cannot press Connect \(name)")
+                    if name == "Calendar" {
+                        await expect(["AXButton:" + fallbackCalendar.label])
+                        precondition(press(fallbackCalendar.label, in: view))
+                    }
                     await expect(labels([name], connected: true), absent: ["AXButton:Connect " + name])
                     precondition(folderRequests == 1 && requests == Array([FirstLaunchConnection.calendar, .email].prefix(index)) &&
                                  personalRequests == Array([PersonalConnection.contacts, .appleNotes].prefix(max(0, index - 2))),
@@ -322,7 +394,7 @@ struct ConnectionsAXChecks {
                 await expect(labels(services, connected: true))
                 let saved = ConnectionScopes.load(in: support)
                 precondition(saved.folders.map(\.path) == [folder.resolvingSymlinksInPath().path] &&
-                             saved.calendarChoice?.wholeServiceEnabled == true && saved.emailChoice?.wholeServiceEnabled == true &&
+                             saved.calendar == fallbackCalendar && saved.emailChoice?.wholeServiceEnabled == true &&
                              saved.contacts == true && saved.appleNotes == true)
 
                 for name in services {
@@ -336,7 +408,7 @@ struct ConnectionsAXChecks {
                 precondition(disconnected.folders.isEmpty && disconnected.calendarChoice == nil &&
                              disconnected.emailChoice == nil && disconnected.contacts == nil && disconnected.appleNotes == nil)
 
-                // The legacy pickers must use synthetic denied statuses to avoid the real OS catalogs.
+                // A denied status keeps the rollback mail picker away from the real Mail catalog.
                 simulated = [.calendar: .denied, .email: .denied]
                 try await navigate(connections: false)
                 preferences.setVolatileDomain(arguments.merging([flags.wholeServiceFlag: false]) { _, value in value },
@@ -364,6 +436,7 @@ struct ConnectionsAXChecks {
             let scopesFile = ConnectionScopes.file(in: support)
             let original = try Data(contentsOf: scopesFile)
             if let services = fixture.calendarEmail {
+                simulated[.calendar] = .pending
                 func expect(_ wanted: [String], absent: [String] = []) async throws {
                     let deadline = ContinuousClock.now + .seconds(6)
                     var seen: [String] = []
@@ -381,15 +454,15 @@ struct ConnectionsAXChecks {
 
                 try await navigate(connections: true)
                 precondition(UserDefaults.standard.object(forKey: services.flag) == nil)
-                try await expect(["Calendar=Disconnected", "Email=Disconnected",
-                                  "AXButton:Connect Calendar", "AXButton:Connect Email"],
-                                 absent: ["Calendar ·", "Email ·", "Disconnect Calendar", "Disconnect Email"])
+                try await expect(["Calendar=Work", "Email=Disconnected",
+                                  "AXButton:Change Calendar", "AXButton:Connect Email"],
+                                 absent: ["Calendar ·", "Email ·", "Disconnect Email"])
                 precondition(requests.isEmpty)
                 reads.removeAll()
                 NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
                 let refreshDeadline = ContinuousClock.now + .seconds(2)
                 while !reads.contains(.notifications) && ContinuousClock.now < refreshDeadline { await Task.yield() }
-                precondition(reads.contains(.notifications) && !reads.contains(.calendar) && !reads.contains(.email))
+                precondition(reads.contains(.notifications) && !reads.contains(.email))
                 precondition(requests.isEmpty)
                 let afterRefresh = try Data(contentsOf: scopesFile)
                 precondition(afterRefresh == original)
@@ -398,9 +471,11 @@ struct ConnectionsAXChecks {
                     (.calendar, .denied, services.calendarDenied), (.email, .skipped, services.emailCancelled)
                 ] {
                     granting = outcome
+                    let action = service == .calendar ? "Change Calendar" : "Connect Email"
+                    let value = service == .calendar ? "Work" : "Disconnected"
                     let settings = "Open \(service.title) Access in System Settings"
-                    precondition(Self.press("Connect \(service.title)", in: view))
-                    try await expect(["\(service.title)=Disconnected", guidance, "AXLink:" + settings])
+                    precondition(Self.press(action, in: view))
+                    try await expect(["\(service.title)=\(value)", guidance, "AXLink:" + settings])
                     precondition(Self.press(settings, role: .link, in: view))
                     let deadline = ContinuousClock.now + .seconds(2)
                     let count = service == .calendar ? 1 : 2
@@ -416,7 +491,7 @@ struct ConnectionsAXChecks {
                 }
                 granting = .connected
                 pauseRequest = true
-                precondition(Self.press("Connect Calendar", in: view))
+                precondition(Self.press("Change Calendar", in: view))
                 let permissionDeadline = ContinuousClock.now + .seconds(2)
                 while resumeRequest == nil && ContinuousClock.now < permissionDeadline { await Task.yield() }
                 precondition(resumeRequest != nil)
@@ -426,25 +501,27 @@ struct ConnectionsAXChecks {
                 pauseRequest = false
                 resumeRequest?.resume()
                 resumeRequest = nil
-                try await expect(["Calendar=Disconnected", "Hearth couldn’t verify access controls."])
+                try await expect(["Calendar=Work", "Hearth couldn’t verify access controls."])
                 let afterEngineLoss = try Data(contentsOf: scopesFile)
                 precondition(afterEngineLoss == original)
                 try verifiedMarker.write(to: marker, options: .atomic)
                 try await navigate(connections: false)
                 try await navigate(connections: true)
-                try await expect(["Calendar=Disconnected", "AXButton:Connect Calendar"])
-                precondition(Self.press("Connect Calendar", in: view))
-                try await expect(["Calendar=Connected", "AXButton:Disconnect Calendar"], absent: ["AXButton:Connect Calendar"])
+                try await expect(["Calendar=Work", "AXButton:Change Calendar"])
+                precondition(Self.press("Change Calendar", in: view))
+                try await expect(["AXButton:" + fallbackCalendar.label])
+                precondition(Self.press(fallbackCalendar.label, in: view))
+                try await expect(["Calendar=Work", "AXButton:Disconnect Calendar"], absent: ["AXButton:" + fallbackCalendar.label])
                 let calendarOnly = try saved()
-                precondition(calendarOnly["calendar"] as? Bool == true)
+                precondition((calendarOnly["calendar"] as? [String: String])?["id"] == fallbackCalendar.id)
                 precondition((calendarOnly["email"] as? [String: Any])?["account"] as? String == "synthetic-account")
                 precondition(Self.press("Connect Email", in: view))
                 try await expect(["Email=Connected", "AXButton:Disconnect Email"], absent: ["AXButton:Connect Email"])
                 try await navigate(connections: false)
                 try await navigate(connections: true)
-                try await expect(["Calendar=Connected", "Email=Connected"])
+                try await expect(["Calendar=Work", "Email=Connected"])
                 let both = try saved()
-                precondition(both["calendar"] as? Bool == true && both["email"] as? Bool == true)
+                precondition((both["calendar"] as? [String: String])?["id"] == fallbackCalendar.id && both["email"] as? Bool == true)
                 precondition(Self.press("Disconnect Calendar", in: view))
                 try await expect(["Calendar=Disconnected", "Email=Connected"], absent: ["AXButton:Disconnect Calendar"])
                 let emailOnly = try saved()

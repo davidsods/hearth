@@ -79,6 +79,15 @@ struct MacWorkspace: View {
     @State private var connectingPersonalSource = false
     private let requestPersonalPermission: PersonalPermission
 
+    typealias CalendarCatalog = @MainActor () -> [ConnectionScopes.Calendar]
+    private let listCalendars: CalendarCatalog
+
+    @MainActor static func eventKitCalendars() -> [ConnectionScopes.Calendar] {
+        EKEventStore().calendars(for: .event).map {
+            .init(id: $0.calendarIdentifier, label: "\($0.title) · \($0.source.title)")
+        }
+    }
+
     typealias FolderChooser = @MainActor () async -> [URL]?
     private let chooseFolders: FolderChooser
     private let connectionStatus: FirstLaunchFlow.Permission
@@ -101,12 +110,14 @@ struct MacWorkspace: View {
          screenLockCenter: NotificationCenter = DistributedNotificationCenter.default(),
          chooseFolders: @escaping FolderChooser = MacWorkspace.openFolderChooser,
          requestPersonalPermission: @escaping PersonalPermission = FirstLaunchMac.requestPersonalConnection,
+         listCalendars: @escaping CalendarCatalog = MacWorkspace.eventKitCalendars,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
         self.navigation = navigation
         self.authenticate = authenticate
         self.screenLockCenter = screenLockCenter
         self.connectionStatus = connectionStatus
+        self.listCalendars = listCalendars
         self.requestPersonalPermission = requestPersonalPermission
         self.chooseFolders = chooseFolders
     }
@@ -561,6 +572,7 @@ struct MacWorkspace: View {
             let origin = starterPreviewEnabled && store.checksEnabled ? connectionOrigin : nil
             WorkspaceConnections(support: store.support, status: connectionStatus, chooseFolders: chooseFolders,
                                  requestPersonalPermission: requestPersonalPermission,
+                                 listCalendars: listCalendars,
                                  connectingPersonalSource: $connectingPersonalSource,
                                  preferredConnection: preferredConnection,
                                  starterPreviewChat: origin.map(starterChatKey)) {
@@ -1664,6 +1676,7 @@ private struct WorkspaceConnections: View {
     let status: FirstLaunchFlow.Permission
     let chooseFolders: MacWorkspace.FolderChooser
     let requestPersonalPermission: MacWorkspace.PersonalPermission
+    let listCalendars: MacWorkspace.CalendarCatalog
     @Binding var connectingPersonalSource: Bool
     let preferredConnection: FirstLaunchConnection?
     let starterPreviewChat: String?
@@ -1685,6 +1698,7 @@ private struct WorkspaceConnections: View {
     @AppStorage(MacWorkspace.startConnectionsEngineFlag) private var startEngineEnabled = false
     @AppStorage(MacWorkspace.connectFilesFlag) private var wholeServiceConnectionsEnabled = true
     @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = true
+    @State private var choosingCalendar = false
     @State private var serviceConnectionFailures: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
     @State private var personalOutcomes: [PersonalConnection: FirstLaunchOutcome] = [:]
     @State private var choosingFolders = false
@@ -1874,34 +1888,112 @@ private struct WorkspaceConnections: View {
     ) -> some View {
         let connected = scopes[keyPath: choice]?.wholeServiceEnabled == true
         let label = connected ? "Connected" : "Disconnected"
-        let settingsPane = source == .calendar ? "Calendars" : "Automation"
-        let settingsURL = URL(string: source.settingsURL.absoluteString + "?Privacy_" + settingsPane)!
         return Group {
-            LabeledContent(source.title, value: label)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(source.title)
-                .accessibilityValue(label)
-                .accessibilityAddTraits(.isStaticText)
+            connectionLabel(source, label)
             if connected {
                 Button("Disconnect \(source.title)") { save { $0[keyPath: choice] = nil } }
             } else {
-                Button("Connect \(source.title)") { connectService(source, choice: choice) }
-                    .disabled(connectingPersonalSource)
+                Button("Connect \(source.title)") {
+                    connectService(source) { save { $0[keyPath: choice] = .wholeService(true) } }
+                }
+                .disabled(connectingPersonalSource)
                 if let outcome = serviceConnectionFailures[source] {
-                    let reason = outcome == .denied ? "macOS denied \(source.title) access." :
-                        outcome == .skipped ? "\(source.title) connection was cancelled." :
-                        "Hearth couldn’t connect to \(source.title)."
-                    Text("\(reason) Allow Hearth in Privacy & Security → \(settingsPane) in System Settings, then try again.")
-                    Link("Open \(source.title) Access in System Settings", destination: settingsURL)
+                    serviceAccessGuidance(source, outcome)
                 }
             }
         }
     }
 
-    private func connectService<Selection>(
-        _ source: FirstLaunchConnection,
-        choice: WritableKeyPath<ConnectionScopes, ConnectionScopes.ServiceChoice<Selection>?>
-    ) {
+    private func connectionLabel(_ source: FirstLaunchConnection, _ label: String) -> some View {
+        LabeledContent(source.title, value: label)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(source.title)
+            .accessibilityValue(label)
+            .accessibilityAddTraits(.isStaticText)
+    }
+
+    private func serviceAccessGuidance(_ source: FirstLaunchConnection, _ outcome: FirstLaunchOutcome) -> some View {
+        let settingsPane = source == .calendar ? "Calendars" : "Automation"
+        let settingsURL = URL(string: source.settingsURL.absoluteString + "?Privacy_" + settingsPane)!
+        let reason = outcome == .denied ? "macOS denied \(source.title) access." :
+            outcome == .skipped ? "\(source.title) connection was cancelled." :
+            "Hearth couldn’t connect to \(source.title)."
+        return Group {
+            Text("\(reason) Allow Hearth in Privacy & Security → \(settingsPane) in System Settings, then try again.")
+            Link("Open \(source.title) Access in System Settings", destination: settingsURL)
+        }
+    }
+
+    @ViewBuilder private var calendarRow: some View {
+        let selected = scopes.calendar
+        let legacy = scopes.calendarChoice?.wholeServiceEnabled == true
+        let permission = outcomes[.calendar]
+        connectionLabel(.calendar, selected?.label ?? "Disconnected")
+        if legacy { Text("Choose a calendar to finish Calendar setup.") }
+        if let failure = serviceConnectionFailures[.calendar] {
+            serviceAccessGuidance(.calendar, failure)
+        } else if permission == .denied || (selected != nil && permission != nil && permission != .connected) {
+            serviceAccessGuidance(.calendar, permission ?? .pending)
+        } else if let selected, permission == .connected, !catalog.calendars.contains(where: { $0.id == selected.id }) {
+            Text("The saved calendar is unavailable. Choose another calendar to finish setup.")
+        }
+
+        if choosingCalendar && permission == .connected {
+            if catalog.calendars.isEmpty {
+                Text("No calendars are available. Add a calendar in Calendar, then try again.")
+            } else {
+                Text("Choose one calendar")
+                ForEach(catalog.calendars, id: \.id) { calendar in
+                    Button(calendar.label) { selectCalendar(calendar.id) }
+                        .disabled(connectingPersonalSource)
+                }
+            }
+            Button("Cancel") { choosingCalendar = false }
+                .disabled(connectingPersonalSource)
+        } else {
+            Button(selected == nil ? "Connect Calendar" : "Change Calendar") {
+                connectService(.calendar) {
+                    catalog.calendars = listCalendars()
+                    outcomes[.calendar] = .connected
+                    choosingCalendar = true
+                }
+            }
+            .disabled(connectingPersonalSource)
+        }
+        if selected != nil || legacy {
+            Button("Disconnect Calendar") {
+                if save({ $0.calendar = nil }) {
+                    choosingCalendar = false
+                    serviceConnectionFailures[.calendar] = nil
+                }
+            }
+            .disabled(connectingPersonalSource)
+        }
+    }
+
+    private func selectCalendar(_ id: String) {
+        guard let database = scopeDatabase, !connectingPersonalSource else { return }
+        connectingPersonalSource = true
+        Task {
+            defer { connectingPersonalSource = false }
+            let permission = await status(.calendar, false)
+            guard await verifyServiceConnection(database: database) else { return }
+            guard permission == .connected else {
+                outcomes[.calendar] = permission
+                serviceConnectionFailures[.calendar] = permission
+                choosingCalendar = false
+                return
+            }
+            catalog.calendars = listCalendars()
+            guard let calendar = catalog.calendars.first(where: { $0.id == id }) else {
+                error = "That calendar is no longer available. Choose another calendar or add one in Calendar."
+                return
+            }
+            if save({ $0.calendar = calendar }) { choosingCalendar = false }
+        }
+    }
+
+    private func connectService(_ source: FirstLaunchConnection, onGranted: @escaping () -> Void) {
         guard let database = scopeDatabase, !connectingPersonalSource else { return }
         connectingPersonalSource = true
         serviceConnectionFailures[source] = nil
@@ -1912,8 +2004,9 @@ private struct WorkspaceConnections: View {
             let outcome = await status(source, true)
             guard await verifyServiceConnection(database: database) else { return }
             if outcome == .connected {
-                save { $0[keyPath: choice] = .wholeService(true) }
+                onGranted()
             } else {
+                if source == .calendar { outcomes[.calendar] = outcome }
                 serviceConnectionFailures[source] = outcome
             }
         }
@@ -2036,7 +2129,7 @@ private struct WorkspaceConnections: View {
         ForEach(orderedConnections.filter { $0 != .notifications }) { connection in
             switch connection {
             case .calendar:
-                if wholeServiceConnectionsEnabled { serviceRow(.calendar, choice: \.calendarChoice) }
+                if wholeServiceConnectionsEnabled { calendarRow }
                 else { picker(.calendar, \.calendar, catalog.calendars, label: { $0.label }) }
             case .email:
                 if wholeServiceConnectionsEnabled { serviceRow(.email, choice: \.emailChoice) }
@@ -2053,7 +2146,7 @@ private struct WorkspaceConnections: View {
             }
         }
         if wholeServiceConnectionsEnabled {
-            Text("macOS grants full Calendar access and control of Mail. Connect each service to save your access choice. Mail handles sync. Sending requires approval.")
+            Text("macOS grants full Calendar access and control of Mail. Choose one calendar for Hearth. Connect Mail to save your access choice. Mail handles sync. Sending requires approval.")
         } else {
             Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")
         }
@@ -2189,11 +2282,15 @@ private struct WorkspaceConnections: View {
     }
     private func refresh(_ request: FirstLaunchConnection? = nil) async {
         for connection in FirstLaunchConnection.allCases where connection != .files && enforced {
-            if wholeServiceConnectionsEnabled && connection != .notifications { continue }
+            if wholeServiceConnectionsEnabled && connection == .email { continue }
             outcomes[connection] = await status(connection, request == connection)
         }
-        guard enforced, !wholeServiceConnectionsEnabled else { return }
-        catalog.calendars = outcomes[.calendar] == .connected ? EKEventStore().calendars(for: .event).map { .init(id: $0.calendarIdentifier, label: "\($0.title) · \($0.source.title)") } : []
+        guard enforced else { return }
+        let canListCalendars = outcomes[.calendar] == .connected &&
+            (!wholeServiceConnectionsEnabled || scopes.calendar != nil || choosingCalendar)
+        catalog.calendars = canListCalendars ? listCalendars() : []
+        if outcomes[.calendar] != .connected { choosingCalendar = false }
+        guard !wholeServiceConnectionsEnabled else { return }
         catalog.mailboxes = outcomes[.email] == .connected ? await Task.detached { Self.mailCatalog() }.value : []
     }
     nonisolated private static func mailCatalog() -> [ConnectionScopes.Mailbox] {
