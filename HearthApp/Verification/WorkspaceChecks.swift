@@ -51,6 +51,10 @@ private struct Fixture: Decodable {
             try await checkEarlyMeeting(arguments)
             return
         }
+        if arguments[0] == "typed-weekday-reminder" {
+            try await checkTypedWeekdayReminder(arguments)
+            return
+        }
         if arguments[0] == "weekday-reminder" {
             try await checkWeekdayReminder(arguments)
             return
@@ -910,6 +914,76 @@ private struct Fixture: Decodable {
         precondition(returningState.canOpenWorkspace == workspaceEnabled)
         precondition(defaults.bool(forKey: OnboardingStore.completedKey) == workspaceEnabled)
         precondition(FirstLaunch.isActive() != workspaceEnabled)
+    }
+
+    @MainActor private static func checkTypedWeekdayReminder(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[3])
+        var day = "10", hour = "8"
+        var posted: [String] = []
+
+        func helper(_ payload: [String: String]?) async throws -> String {
+            let line = try await MacChecks.output(
+                executable: python, arguments: ["-c", "from hearth_nb_dev.eval.mac_checks_fixture import run_typed_reminder_helper; run_typed_reminder_helper()", day, hour],
+                environment: ProcessInfo.processInfo.environment, directory: support,
+                input: JSONEncoder().encode(payload)
+            )
+            if payload == nil { return "" }
+            return try JSONDecoder().decode(DaemonManager.MacCheckReply.self, from: line).reply
+        }
+
+        func make() -> WorkspaceChats {
+            WorkspaceChats(support: support, reply: { _ in .init(role: "assistant", content: "Ordinary reply") },
+                           guardRoot: URL(fileURLWithPath: arguments[2]), python: python,
+                           runtime: .init(enabled: { true }, running: { true }, run: { try await helper($0) }, notify: { _, update in
+                               posted.append(update.chat)
+                               return .posted
+                           }))
+        }
+
+        var workspace = make()
+        try FirstLocalChatHistory.write([.init(role: "user", content: "Watering")], to: support)
+        workspace.load()
+        let other = workspace.create()!
+
+        func send(_ text: String, in chat: URL, expecting phrase: String) async throws {
+            workspace.setDraft(text, in: chat)
+            let sent = await workspace.send(in: chat)
+            let reply = try FirstLocalChatHistory.read(from: chat).last
+            precondition(sent && reply?.role == "assistant" && reply?.content.contains(phrase) == true,
+                         "Expected \(phrase) after \(text), got \(reply?.content ?? "no reply")")
+        }
+
+        let request = "Remind me on weekdays at 9 AM to water the basil"
+        try await send(request, in: support, expecting: "Say yes")
+        try await send("Check my calendar", in: support, expecting: "Connect Calendar")
+        try await send("yes", in: support, expecting: "no current proposal")
+        try await send(request, in: support, expecting: "Say yes")
+        try await send("yes", in: other, expecting: "no current proposal")
+        workspace = make()
+        workspace.load()
+        try await send("yes", in: support, expecting: "confirmed")
+        hour = "9"
+        _ = try await helper(nil)
+        await workspace.refreshChecks()
+        workspace = make()
+        workspace.load()
+        await workspace.refreshChecks()
+
+        func verifyDelivery() throws {
+            let first = try FirstLocalChatHistory.read(from: support)
+            let second = try FirstLocalChatHistory.read(from: other)
+            precondition(first.filter { $0.update != nil }.map(\.content) == ["Reminder: water the basil"])
+            precondition(second.allSatisfy { $0.update == nil } && posted == ["first"])
+        }
+        try verifyDelivery()
+        try await send("List reminders", in: support, expecting: "water the basil")
+        try await send("Stop reminder basil", in: support, expecting: "Stopped")
+        day = "11"
+        _ = try await helper(nil)
+        await workspace.refreshChecks()
+        try verifyDelivery()
+        try await send("List reminders", in: support, expecting: "no confirmed reminder")
     }
 
     /// Refresh a scheduler-written snapshot with an isolated native profile and notification sink.

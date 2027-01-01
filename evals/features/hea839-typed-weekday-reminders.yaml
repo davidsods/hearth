@@ -1,0 +1,16 @@
+name: hea839-typed-weekday-reminders
+cases:
+  - name: hea839-confirm-deliver-and-stop-in-originating-chat
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-839
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: ok
+      mac_typed_reminder:
+        request: "Remind me to water the basil at 9 AM on weekdays"
+        task: water the basil
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

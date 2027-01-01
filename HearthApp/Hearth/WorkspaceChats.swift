@@ -399,10 +399,17 @@ final class WorkspaceChats {
                 chats[index].modelLoading = loaded == false
             }
             async let _: Void = watchModelLoading(model, at: index)
-            if checksEnabledAtSend, let answer = try? await runtime.run(["chat": key(id), "action": "say", "text": content]), !answer.isEmpty {
+            let turn = UUID().uuidString
+            var checkInput = ["chat": key(id), "action": "say", "text": content, "turn_id": turn]
+            if checksEnabledAtSend,
+               let previous = try? FirstLocalChatHistory.read(from: id, vault: vault).last,
+               previous.role == "assistant" {
+                checkInput["previous_turn_id"] = previous.checkTurn
+            }
+            if checksEnabledAtSend, let answer = try? await runtime.run(checkInput), !answer.isEmpty {
                 try Task.checkCancellation()
                 await refreshChecks()
-                return FirstLocalChatMessage(role: "assistant", content: answer)
+                return FirstLocalChatMessage(role: "assistant", content: answer, checkTurn: turn)
             } else {
                 try Task.checkCancellation()
                 // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
