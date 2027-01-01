@@ -162,7 +162,7 @@ _NOTE_VERB = r"(?:summari[sz]e|rewrite|rephrase|paraphrase|condense|shorten|proo
 _NOTE_ADV = r"(?:(?:just|also|\w+ly)\s+)*"
 _NOTE_LEAD = (
     r"(?:please|kindly|can\s+you|could\s+you|would\s+you|will\s+you"
-    r"|i\s+(?:need|want)\s+you\s+to|help(?:\s+me)?|to|and|then)"
+    r"|(?:i|we)\s+(?:need|want)\s+you\s+to|i(?:'d|\s+would)\s+like\s+(?:you\s+)?to|help(?:\s+me)?|and|then)"
 )
 _NOTE_NOUN = (
     r"(?:provide|give|write|make|need|want|get)\s+(?:me\s+)?(?:an?\s+)?(?:\w+\s+)?"
@@ -170,21 +170,21 @@ _NOTE_NOUN = (
 )
 # "Rewrite is a command ..." names the word; it does not ask for the transform.
 _NOTE_NOT_SUBJECT = (
-    r"(?!\s+(?:is|are|was|were|means|does|did|has|had|will|would|can|could|should"
+    r"(?![ \t]+(?:is|are|was|were|means|does|did|has|had|will|would|can|could|should"
     r"|command|function|option|button|tool|feature)\b)"
 )
 # The request must ask for the transform (imperative, "can you ...", or "give me a summary"),
 # so a question that merely mentions the word "rewrite" stays ordinary chat. Question words
 # only count before the request verb, so "summarize the note about how to ..." still matches.
-# Request characters: no newline or colon, except colons inside (...), between digits, or in a URL scheme.
-_HEAD_CH = r"(?:[^\n:(]|\([^\n)]*\)|(?<=\d):(?=\d)|(?<=[A-Za-z]):(?=//))"
+# Request characters: no newline or colon, except colons inside "..." or (...), between digits, or in a URL scheme.
+_HEAD_CH = r"(?:\"[^\"\n]*\"|“[^”\n]*”|[^\n:(]|\([^\n)]*\)|(?<=\d):(?=\d)|(?<=[A-Za-z]):(?=//))"
 _PASTED_NOTE_REQUEST = re.compile(
     rf"^\s*(?P<head>(?:{_NOTE_ADV}{_NOTE_VERB}{_NOTE_NOT_SUBJECT}"
     rf"|(?:(?!\b(?:how|why|explain|teach|learn\w*|whether|if|tell|ask|wonder|know|should"
     rf"|forgot|forget|forgotten|remember\w*|plan\w*|meant|hope\w*|wish\w*|tried|try|trying"
     rf"|(?:need|want|have|got)\s+to)\b){_HEAD_CH}){{0,200}}?"
     rf"\b(?:{_NOTE_LEAD}[,\s]+{_NOTE_ADV}{_NOTE_VERB}|{_NOTE_NOUN}))"
-    rf"\b{_HEAD_CH}{{0,200}})(?:(?P<colon>:)[ \t]*\r?\n?|[ \t]*\r?\n)(?P<note>.*)$",
+    rf"\b{_HEAD_CH}{{0,200}})(?:(?P<colon>:)(?:[ \t]*\r?\n| (?=\S))?|[ \t]*\r?\n)(?P<note>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 
