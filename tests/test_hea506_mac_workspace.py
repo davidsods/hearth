@@ -1021,7 +1021,8 @@ struct AppLockSettingsCheck {
         }
         let fixture = try JSONDecoder().decode(HistoryFixture.self, from: Data(contentsOf: fixtureURL))
         let defaults = UserDefaults.standard
-        defaults.register(defaults: [AppLock.flag: false, AppLock.preference: true])
+        defaults.register(defaults: [AppLock.preference: true])
+        defaults.set(false, forKey: AppLock.flag)
         let visible: Set<String> = ["Chat sidebar", "Find in Chats", "New Chat", "Connections",
                                     "Hearth, " + fixture.replyPrefix + fixture.messages.last!]
         let flagOff = panel(MacWorkspace(store: makeStore(support), authenticate: {
@@ -1031,7 +1032,7 @@ struct AppLockSettingsCheck {
         precondition(!flagOffLabels.contains("Unlock"))
         flagOff.orderOut(nil)
 
-        defaults.register(defaults: [AppLock.flag: true])
+        defaults.set(true, forKey: AppLock.flag)
         let store = makeStore(support)
         var outcomes: [AppLock.Outcome] = [.failed, .cancelled, .unavailable, .unlocked]
         let locked = panel(MacWorkspace(store: store, authenticate: { outcomes.removeFirst() }))
