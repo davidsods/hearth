@@ -101,8 +101,9 @@ class McpToolInventoryEntry:
 class _ReadOnlyMcpTool(Tool):
     """Preserve egress attribution and fence external content before returning it."""
 
-    def __init__(self, inner: MCPToolWrapper) -> None:
+    def __init__(self, inner: MCPToolWrapper, stopped: asyncio.Event) -> None:
         self._inner = inner
+        self._stopped = stopped
 
     @property
     def name(self) -> str:
@@ -117,6 +118,8 @@ class _ReadOnlyMcpTool(Tool):
         return self._inner.parameters
 
     async def execute(self, **kwargs: Any) -> ToolResult:
+        if self._stopped.is_set():
+            return ToolResult.error("This local MCP connection has been revoked.")
         with tool_call_id_context():
             result = await self._inner.execute(**kwargs)
         content = adopt_research_page_for_tool("local MCP server", result)
@@ -126,12 +129,19 @@ class _ReadOnlyMcpTool(Tool):
 
 
 @dataclass
+class _McpConnection:
+    stopped: asyncio.Event
+    task: asyncio.Task[None]
+    tools: list[_ReadOnlyMcpTool] = field(default_factory=list)
+
+
+@dataclass
 class McpToolSession(AbstractAsyncContextManager["McpToolSession"]):
-    """Live stdio connections and their inventory. Close from the opening task."""
+    """Live stdio connections and their inventory."""
 
     registry: ToolRegistry
     inventory: tuple[McpToolInventoryEntry, ...] = ()
-    _connections: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
+    _connections: dict[str, _McpConnection] = field(default_factory=dict, repr=False)
 
     async def __aenter__(self) -> McpToolSession:
         return self
@@ -140,7 +150,22 @@ class McpToolSession(AbstractAsyncContextManager["McpToolSession"]):
         await self.aclose()
 
     async def aclose(self) -> None:
-        await self._connections.aclose()
+        async with AsyncExitStack() as cleanup:
+            for name in self._connections:
+                cleanup.push_async_callback(self.revoke_server, name)
+
+    async def revoke_server(self, name: str) -> None:
+        """Withdraw a server's tools and wait for its stdio connection to close."""
+        connection = self._connections.get(name)
+        if connection is None:
+            return
+        connection.stopped.set()
+        self.inventory = tuple(item for item in self.inventory if item.server != name)
+        for tool in connection.tools:
+            if self.registry.get(tool.name) is tool:
+                self.registry.unregister(tool.name)
+        await asyncio.shield(connection.task)
+        self._connections.pop(name, None)
 
     def wrap_for_gate(self, gate: ApprovalGate, chat_id: str) -> ToolRegistry:
         from hearth_nb.tools.registry import assert_registry_wrapped
@@ -191,23 +216,48 @@ async def _discover_tools(
     return session, tools
 
 
+async def _serve_connection(
+    entry: HearthMcpServerConfig,
+    ready: asyncio.Future[tuple[ClientSession, list[types.Tool]]],
+    stopped: asyncio.Event,
+) -> None:
+    # The SDK's cancel scopes must open and close in the same task, in reverse
+    # order. A task per server lets any server close while its peers stay open.
+    try:
+        async with AsyncExitStack() as stack:
+            ready.set_result(await _discover_tools(entry, stack))
+            await stopped.wait()
+    except Exception as exc:
+        if ready.done():
+            raise
+        ready.set_exception(exc)
+
+
 async def connect_allowlisted_mcp_tools(config: HearthMcpConfig) -> McpToolSession:
     """Discover configured stdio tools, independently of whether they can run."""
     registry = ToolRegistry()
     if not mcp_enabled_from_env():
         return McpToolSession(registry)
 
+    result = McpToolSession(registry)
     inventory: list[McpToolInventoryEntry] = []
-    async with AsyncExitStack() as connections:
+    try:
         for entry in {entry.name: entry for entry in config.servers}.values():
+            ready = asyncio.get_running_loop().create_future()
+            stopped = asyncio.Event()
+            task = asyncio.create_task(_serve_connection(entry, ready, stopped))
             try:
-                async with AsyncExitStack() as connection:
-                    session, definitions = await _discover_tools(entry, connection)
-                    connections.push_async_callback(connection.pop_all().aclose)
+                session, definitions = await ready
+            except asyncio.CancelledError:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
             except Exception as exc:
                 logger.warning("Local MCP server failed discovery ({})", type(exc).__name__)
                 continue
 
+            connection = _McpConnection(stopped, task)
+            result._connections[entry.name] = connection
             for definition in definitions:
                 annotations = definition.annotations
                 read_only_hint = None if annotations is None else (
@@ -235,8 +285,14 @@ async def connect_allowlisted_mcp_tools(config: HearthMcpConfig) -> McpToolSessi
                     wrapper = wrapper_type(
                         session, entry.name, tool_definition, tool_timeout=int(entry.timeout_seconds),
                     )
-                    registry.register(_ReadOnlyMcpTool(wrapper))
-        return McpToolSession(registry, tuple(inventory), connections.pop_all())
+                    tool = _ReadOnlyMcpTool(wrapper, stopped)
+                    registry.register(tool)
+                    connection.tools.append(tool)
+    except BaseException:
+        await result.aclose()
+        raise
+    result.inventory = tuple(inventory)
+    return result
 
 
 def load_mcp_config_from_settings(

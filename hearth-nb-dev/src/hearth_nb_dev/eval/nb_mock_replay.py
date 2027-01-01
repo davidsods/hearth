@@ -193,7 +193,7 @@ async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
 
 
 async def _run_mcp_read_only_fixture(
-    directory: Path, fixture: dict[str, Any], prompt: str,
+    directory: Path, fixture: dict[str, Any], prompt: str, *, revoke_after_read: bool = False,
 ) -> HearthEvalOutput:
     from hearth_nb.mcp.client import connect_allowlisted_mcp_tools
     from hearth_nb.mcp.config import load_mcp_config
@@ -209,14 +209,25 @@ async def _run_mcp_read_only_fixture(
         **fixture,
     }]}), encoding="utf-8")
     async with await connect_allowlisted_mcp_tools(load_mcp_config(config)) as session:
-        lines = [
-            f"{item.name}: {item.description} ({item.status})"
-            for item in sorted(session.inventory, key=lambda item: item.name)
-        ]
+        lines: list[str] = []
+        if not revoke_after_read:
+            lines.extend(
+                f"{item.name}: {item.description} ({item.status})"
+                for item in sorted(session.inventory, key=lambda item: item.name)
+            )
         lines.append(f"Callable tools: {', '.join(sorted(session.registry.tool_names))}")
-        result = await session.registry.execute("mcp_hearthtest_echo", {"message": prompt})
+        echo_name = "mcp_hearthtest_echo"
+        echo = session.registry.get(echo_name)
+        result = await session.registry.execute(echo_name, {"message": prompt})
         if not result.is_error and "HEARTH_UNTRUSTED_PAGE_START:" in result and fence_is_closed(result):
             lines.append(f"Untrusted data: {result.splitlines()[-2]}")
+        if revoke_after_read and echo is not None:
+            await session.revoke_server("hearthtest")
+            lines.append(f"Inventory after revocation: {len(session.inventory)}")
+            lines.append(f"Callable tools after revocation: {len(session.registry.tool_names)}")
+            refusal = await echo.execute(message=prompt)
+            if refusal.is_error:
+                lines.append(f"Stale handle error: {refusal}")
         return HearthEvalOutput(reply="\n".join(lines))
 
 
@@ -241,7 +252,10 @@ def install_nb_mock_replay() -> None:
             metadata = injection_case_metadata() or {}
             if fixture := metadata.get("mcp_read_only_eval_fixture"):
                 with TemporaryDirectory(dir=self.config.work_dir) as directory:
-                    return await _run_mcp_read_only_fixture(Path(directory), fixture, prompt)
+                    return await _run_mcp_read_only_fixture(
+                        Path(directory), fixture, prompt,
+                        revoke_after_read=bool(metadata.get("mcp_revoke_after_read")),
+                    )
             if fixture := metadata.get("password_manager_eval_fixture"):
                 from hearth_nb_dev.eval.password_manager_fixture import run_password_manager_fixture
 
