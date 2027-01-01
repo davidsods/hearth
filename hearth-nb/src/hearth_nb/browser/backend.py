@@ -46,7 +46,7 @@ from hearth_nb.browser.evidence import (
 )
 from hearth_nb.browser.form_post import TakeoverFormPost
 from hearth_nb.browser.long_page import MAX_FULL_TEXT_CHARS
-from hearth_nb.browser.handoff import ACCOUNT_CHANGE, CAPTCHA, SIGN_IN, SUBMIT, _ACCOUNT_CHANGE, _WALLS, control_barrier, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
+from hearth_nb.browser.handoff import ACCOUNT_CHANGE, CAPTCHA, SIGN_IN, _ACCOUNT_CHANGE, control_barrier, is_bot_check, is_sign_in_path, navigation_barrier, page_barrier, reading_barrier
 from hearth_nb.browser.named_click import ClickOption, matching_options
 from hearth_nb.browser.page_scripts import SCRIPT_WAIT_SECONDS, is_placeholder
 from hearth_nb.browser.plain_open import (
@@ -476,8 +476,6 @@ _LIVE_CONTROL_STATES = r"""() => {
 
 # HEA-690: what a nameless control must not be, whatever else the page says about it.
 _SENSITIVE_BOX = ((_ACCOUNT_CHANGE, ACCOUNT_CHANGE),)
-_SENSITIVE_BUTTON = (*_SENSITIVE_BOX, (r"\b(?:submit|finali[sz]e|send|save|apply|place|order|subscribe|register|sign up)\b", SUBMIT),
-                     (r"\b(?:next|continue)\b", "Continue to the next step on the website."))
 
 # HEA-658: visible names of boxes and buttons, so a name the user gave can be matched to one of them.
 _NAMED_CONTROLS = r"""([limit, live]) => {
@@ -496,7 +494,9 @@ _NAMED_CONTROLS = r"""([limit, live]) => {
         const box = el.localName === 'input' && ['checkbox', 'radio'].includes(el.type);
         const button = el.localName === 'button' || ['button', 'submit', 'image', 'reset'].includes(el.type);
         if (!box && !button) continue;
-        const seen = node => node?.getClientRects().length && getComputedStyle(node).visibility === 'visible';
+        // The rule the click itself uses: hidden, transparent and collapsed nodes are not visible.
+        const seen = node => node?.getClientRects().length && !node.closest('[hidden],[aria-hidden="true"]') &&
+            node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
         // Every visible label names the box. Each one is a row, and the live element says they are one control.
         const labels = box ? [...(el.labels || [])].filter(seen) : [];
         if (!seen(el) && !labels.length) continue;
@@ -622,14 +622,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
         return found
 
     async def perform_nameless_click(self, scope) -> str:
-        """HEA-690: tick the one visible box, or open the one native popover, the user named when it has no ID."""
-        from hearth_nb.browser.form_controls import _CONTROL_FACTS, CONTINUE, UNKNOWN_CONTROL, UNVERIFIED
+        """HEA-690: tick the one visible checkbox the user named when it has no ID."""
+        from hearth_nb.browser.form_controls import _CONTROL_FACTS, UNKNOWN_CONTROL, UNVERIFIED
 
         unknown = f"TOOL_ERROR: {UNKNOWN_CONTROL}"
         click = scope.named_clicks[0] if scope.named_clicks else None
         # The permission belongs to the address the user gave and the document opened for it, not to the host.
         if (self.manual_control or not self._inert or not self.page or self._primary_page_closed() or not click
-                or self.page.url != self._page.url or navigation_url(click.page) != navigation_url(self.page.url)):
+                or not scope.tick_requested or self.page.url != self._page.url or navigation_url(click.page) != navigation_url(self.page.url)):
             return unknown
         if step := page_barrier(self.page.url, await self._page.content(), await self._page.inner_text("body")):
             return scope.stop(self.page.url, step, origin_only=True)
@@ -638,8 +638,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         pairs = await self._live_named_controls()
         if pairs is None:
             return unknown
-        # "Tick" means a checkbox, never a radio button.
-        live = [option for option, _, _ in pairs if not scope.tick_requested or option.kind == "box" and not option.radio]
+        # "Tick" means a checkbox, never a radio button or a button. Filter before matching the name.
+        live = [option for option, _, _ in pairs if option.kind == "box" and not option.radio]
         matched = matching_options(click, live)
         # One control can have several matching labels. It is still one control.
         found = list({pair[0].group: pair[0] for pair in pairs if any(pair[0] is option for option in matched)}.values())
@@ -652,52 +652,18 @@ class PlaywrightBrowserBackend(BrowserBackend):
         words = " ".join([option.label, facts["identity"], *facts["names"]])
         if step := (control_barrier(facts["identity"]) or navigation_barrier(facts["form"], final=False)
                     or navigation_barrier(facts["destination"])
-                    or control_barrier(words, _SENSITIVE_BUTTON if option.kind == "button" else _SENSITIVE_BOX)):
+                    or control_barrier(words, _SENSITIVE_BOX)):
             return scope.stop(self.page.url, step, origin_only=True)
-        if disabled or not facts["shown"]:
+        if disabled or not facts["shown"] or facts["type"] != "checkbox":
             return unknown
         self._scope = None  # A local click authorizes no network request.
-        tick = scope.tick_requested
-        if option.kind == "box":
-            if facts["type"] != "checkbox":
-                return unknown
-            before = await element.is_checked()
-            scope.begin_nameless_click()  # From here a failure may have changed the page, so no retry.
-            if not (tick and before):  # "Tick" leaves a checked box checked.
-                await element.click(timeout=1500)
-            now = await element.is_checked()
-            if (not now) if tick else now == before:
-                return f"TOOL_ERROR: {UNVERIFIED}"
-            done, result = "Changed a box locally", f"The box is now {'checked' if now else 'unchecked'}. No form was submitted."
-        else:
-            if not (facts["button"] and facts["type"] == "button" and facts["show"] and facts["popover"]):
-                return scope.stop(self.page.url, CONTINUE, origin_only=True)
-            # Only a unique, closed, native popover without form controls is local and checkable.
-            panel = await element.evaluate("""el => {
-                const panel = el.popoverTargetElement;
-                const ok = panel?.hasAttribute('popover') && !panel.matches(':popover-open') &&
-                    !panel.querySelector('input,select,textarea,button') &&
-                    [...document.querySelectorAll('[id]')].filter(node => node.id === panel.id).length === 1;
-                const ways = ok ? [panel, ...panel.querySelectorAll('a[href],area[href],form[action]')]
-                    .filter(node => node.matches('a[href],area[href],form[action]')) : [];
-                return ok ? [panel.outerHTML, panel.textContent || '',
-                    ways.map(node => [node.href || node.action || '', (node.textContent || node.alt || '').trim()])] : null;
-            }""")
-            if not panel:
-                return scope.stop(self.page.url, CONTINUE, origin_only=True)
-            # The closed panel is read before it opens, and an account change inside it hands off too.
-            if step := page_barrier(self.page.url, panel[0], panel[1]) or control_barrier(
-                    panel[1] + " " + panel[0], (*_WALLS, *_SENSITIVE_BOX)):
-                return scope.stop(self.page.url, step, origin_only=True)
-            # A link or form inside the panel meets the same navigation guard as any other step.
-            for way, label in panel[2]:
-                if step := navigation_barrier(way, label):
-                    return scope.stop(self.page.url, step, origin_only=True)
-            scope.begin_nameless_click()
+        before = await element.is_checked()
+        scope.begin_nameless_click()  # From here a failure may have changed the page, so no retry.
+        if not before:  # "Tick" leaves a checked box checked.
             await element.click(timeout=1500)
-            if not await element.evaluate("el => el.popoverTargetElement?.matches(':popover-open')"):
-                return f"TOOL_ERROR: {UNVERIFIED}"
-            done, result = "Opened a panel locally", "The panel is open. No form was submitted."
+        if not await element.is_checked():
+            return f"TOOL_ERROR: {UNVERIFIED}"
+        done, result = "Changed a box locally", "The box is now checked. No form was submitted."
         text = await self._page.inner_text("body")
         html = await self._page.content()
         if step := page_barrier(self.page.url, html, text):

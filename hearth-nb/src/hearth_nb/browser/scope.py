@@ -552,11 +552,11 @@ class BrowserHostScope:
         return bool(self._ticks and self._ticks[0])
 
     def nameless_click_target(self) -> str:
-        """HEA-690: "label:<the user's name>" when the one match is a box or button with no ID, else ''."""
+        """HEA-690: "label:<the user's name>" when the one match is a checkbox with no ID and the user said tick."""
         found = self.click_matches()
         click = self.named_clicks[0] if self.named_clicks else None
         name = click.name if click else ""
-        one = found and len(found) == 1 and found[0].kind in {"box", "button"} and not found[0].target
+        one = self.tick_requested and found and len(found) == 1 and found[0].kind == "box" and not found[0].target
         # Only the exact address the user gave, never another page of the same host. Next and Continue
         # keep the form rules.
         here = click and navigation_url(click.page) == navigation_url(self._page_url)
