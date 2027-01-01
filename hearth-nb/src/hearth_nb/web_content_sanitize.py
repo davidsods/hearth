@@ -170,8 +170,13 @@ _NOTE_REQUEST = re.compile(
     rf"(?:(?:would|do)\s+you\s+mind\s+{_NOTE_ADV}(?:summari[sz]ing|rewriting)\b|{_NOTE_LEAD}{_NOTE_ADV}(?:{_NOTE_VERB}|{_NOTE_NOUN}))",
     re.IGNORECASE,
 )
+_NOTE_NOUNS = r"(?:notes?|text|passage|paragraph|message|email|article|content|draft|thread|letter|snippet|excerpt)"
+_NOTE_FUNC = r"(?:and|for|into|to|as|more|less|please|briefly|concisely|formally|casually|so|with|but|keep|below|above)"
+# The tail must open with a reference to the note, not merely contain "this" (as in "this app").
 _NOTE_REFERENCE = re.compile(
-    r"\b(?:this|that|these|those|following|below|above|it|the\s+(?:note|text|passage|paragraph|message|email|article))\b",
+    rf"[\s,]*(?:(?:of|for|on|about)\s+)?(?:"
+    rf"(?:this|that|these|those|the|my|following)\s+(?:following\s+)?{_NOTE_NOUNS}\b(?!\s+(?:in|on|from|inside|within)\b)"
+    rf"|(?:this|that|these|those|it|following|below|above)\b(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
     re.IGNORECASE,
 )
 _NOTE_HEAD_MAX = 400
@@ -189,7 +194,7 @@ def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
         if close:
             if ch == close and (ch not in "'’" or not nxt.isalnum()):
                 close = ""
-        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or (prev in " ([" and nxt not in " \t\r")):
+        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or ((prev.isspace() or prev in "([") and nxt not in " \t\r")):
             close = _CLOSING_QUOTE[ch]
         elif ch in "([":
             depth += 1
@@ -209,7 +214,7 @@ def _is_note_request(head: str) -> bool:
     if not match:
         return False
     tail = head[match.end() :]
-    return not tail.strip() or bool(_NOTE_REFERENCE.search(tail))
+    return not tail.strip() or bool(_NOTE_REFERENCE.match(tail))
 
 
 def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:

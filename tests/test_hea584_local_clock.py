@@ -326,7 +326,10 @@ def test_hea675_boundary_detection_and_exact_note():
         ("Summarize this note:", ""),
     ):
         assert wrap(f"{request}{sep}{note}", nonce="n") == f"{request}{start}{note}{block}", request
-    for chat in ("Can you summarize notes in the app?\nI’m comparing it with TextEdit.", "Summarized my notes yesterday.\nI can send them later.", "Do you want a summary?\nI can send one later.","I said \"a: b\" and \"c: d\" and \"e: f\" and \"g: h\" and \"i: j\" ok\nhi"):
+    assert wrap("Summarize this note and keep the label\t'Time: as written':\n" + note, nonce="n") == (
+        f"Summarize this note and keep the label\t'Time: as written':{start}{note}{block}"
+    )
+    for chat in ("Can you summarize notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize the notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize notes in the app?\nI’m comparing it with TextEdit.", "Summarized my notes yesterday.\nI can send them later.", "Do you want a summary?\nI can send one later.","I said \"a: b\" and \"c: d\" and \"e: f\" and \"g: h\" and \"i: j\" ok\nhi"):
         assert wrap(chat) == chat
     import time
 
