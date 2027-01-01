@@ -1,0 +1,22 @@
+# The native workspace pytest uses these fixtures with the bundled local redactor.
+name: hea674-mac-chat-readable-titles
+cases:
+  - name: hea674-mac-chat-readable-titles
+    inputs:
+      prompt: Prepare the weekly roadmap and share action items tomorrow
+    metadata:
+      source: HEA-674
+      flag: hearth.macChatReadableTitles.enabled
+      automatic_title: Prepare the weekly roadmap and share action…
+      other_prompt: ThisFirstWordIsDeliberatelyLongerThanFortyEightCharacters
+      rename_input: "  Planning cabinet Bearer abcdefghijklmnopqrstuvwx  "
+      saved_title: Planning cabinet Bearer <REDACTED>
+      search_query: cabinet
+      mock_call_tools: []
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: The roadmap is ready to review.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The roadmap is ready to review.

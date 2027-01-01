@@ -1,0 +1,30 @@
+# tests/test_hea559_stop_reply.py feeds these chunks to the native workspace.
+name: hea778-mac-streaming-reply
+cases:
+  - name: hea778-mac-streaming-reply-stop-and-complete
+    inputs:
+      prompt: Explain how a seed grows.
+    metadata:
+      source: HEA-778
+      chunks:
+        - "A seed wakes"
+        - " when it gets enough water."
+        - "\n\n**Next**, a `root` emerges."
+      chunkDelayMs: 150
+      firstWordDeadlineMs: 2000
+      lateChunk: " A late synthetic chunk."
+      copiedText: |-
+        A seed wakes when it gets enough water.
+
+        Next, a root emerges.
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &full_reply |-
+        A seed wakes when it gets enough water.
+
+        **Next**, a `root` emerges.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *full_reply

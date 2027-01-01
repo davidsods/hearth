@@ -54,10 +54,16 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
 
     chat, sender = "1001", "1002"
     host = "actions.example"
+    target = {
+        "click_target_visible": "#Apply_2",
+        "click_target_private": "#private-choice",
+        "click_target_redacted": "#GOCSPX-synthetic-only",
+    }.get(mode, "#apply")
+    form_value = {"short_on": "on", "long_overlap": "private", "click_target_private": "private-choice"}
     initial = action_fixture_snapshot({
-        "target": "#apply", "tag": "input", "attrs": [["type", "checkbox"]], "form": {
+        "target": target, "tag": "input", "attrs": [["type", "checkbox"]], "form": {
             "action_url": f"https://{host}/{'private-apply' if mode == 'long_overlap' else 'apply'}",
-            "method": "POST", "fields": [["terms", {"short_on": "on", "long_overlap": "private"}.get(mode, "accepted")]],
+            "method": "POST", "fields": [["terms", form_value.get(mode, "accepted")]],
         },
     }, inert_document=False)
     live = initial
@@ -73,7 +79,12 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
             actions.append((kind, args, expected))
             if mode == "egress":
                 sock = Mock()
-                with patch("hearth_nb.egress_policy.egress_eval_mode_enabled", return_value=False):
+                with (
+                    patch("hearth_nb.egress_policy.egress_eval_mode_enabled", return_value=False),
+                    patch("hearth_nb.egress_proxy._registry", registry),
+                    patch("hearth_nb.egress_proxy_client._send",
+                          lambda p: _handle_permit_request(p, authenticated=True)["ok"]),
+                ):
                     with browser_action_proxy(host) as proxy:
                         token = urlsplit(proxy).password
                         bindings.append(registry.bind_action_socket(token, host, sock))
@@ -104,14 +115,25 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
 
     flags = {"HEARTH_NB_BROWSER_ENABLED": "1", "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "1",
              "HEARTH_NB_EGRESS_PROXY_PORT": "18443"}
-    with (patch.dict(os.environ, flags), patch("hearth_nb.egress_proxy._registry", registry),
-          patch("hearth_nb.egress_proxy_client._send", lambda p: _handle_permit_request(p, authenticated=True)["ok"])):
+    with patch.dict(os.environ, flags):
         gate = ApprovalGate(PendingApprovalStore())
         set_browser_session(Backend())
         with telegram_approval_proof(sender, (1, None)):
-            result = await ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id=chat).execute(target="#apply")
+            result = await ApprovalGatedTool(BrowserClickTool(), gate=gate, chat_id=chat).execute(target=target)
         await close_browser_turn_session()
         pending = gate.get_pending(chat)
+        if mode.startswith("click_target_"):
+            if pending:
+                take_browser_session((chat, sender))
+                gate.handle_user_reply(chat, "no", user_id=sender)
+            if mode == "click_target_visible":
+                prompt = pending.payload["confirm_prompt"] if pending else ""
+                return {"exact_target_on_card": f" {target} " in prompt and prompt in result and not result.is_error,
+                        "no_action_before_approval": not actions}
+            return {"no_pending_approval": pending is None,
+                    "safe_refusal": result.is_error and "can't safely show the click target" in result
+                    and target.removeprefix("#") not in result,
+                    "no_action": not actions}
         if mode == "long_overlap" or not pending:
             if mode == "long_overlap":
                 if pending:

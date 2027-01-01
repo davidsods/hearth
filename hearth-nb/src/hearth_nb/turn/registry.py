@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hearth_nb.photos.save import PhotoSaveHandler
 from hearth_nb.turn.handlers.briefing_setup import BriefingSetupHandler
+from hearth_nb.turn.handlers.browser_table_csv import BrowserTableCsvHandler
 from hearth_nb.turn.handlers.calendar_early import CalendarReadEarlyHandler
 from hearth_nb.turn.handlers.calendar_write_early import CalendarWriteEarlyHandler
 from hearth_nb.turn.handlers.directions import DirectionsHandler
@@ -112,6 +113,7 @@ _HANDLERS: tuple[Handler, ...] = (
     RecallHandler(),
     NotebookHandler(),
     WeatherHandler(),
+    BrowserTableCsvHandler(),
     ResearchHandler(),
     PreferenceSetupHandler(),
     EverydayHandler(),

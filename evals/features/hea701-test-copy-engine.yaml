@@ -1,0 +1,17 @@
+# Synthetic chat fixture. The installer tests own the macOS signature and entitlement checks.
+name: hea701-test-copy-engine
+cases:
+  - name: hea701-synthetic-engine-reply
+    inputs:
+      prompt: Reply with exactly HEA-701-OK.
+    metadata:
+      source: HEA-701
+      area: test-app
+      nb_recorded_reply: true
+      mock_reply: "HEA-701-OK"
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [mail_search, mail_read, mail_send, send_outbound_message, draft_reply]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "HEA-701-OK"

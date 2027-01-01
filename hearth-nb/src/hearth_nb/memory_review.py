@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from hearth_nb.document_memory import PreferenceStore
 from hearth_nb.notebook.store import (
     contains_secret,
     list_active_notes,
@@ -19,6 +20,8 @@ from hearth_nb.notebook.store import (
     update_note_body,
     upsert_person,
 )
+from hearth_nb.storage_crypto import StorageCryptoError
+
 if TYPE_CHECKING:
     from hearth_nb.notebook.backend import NotebookBackend
 
@@ -45,32 +48,6 @@ class MemoryItem:
         return f"{text} (from {self.source})" if self.source else text
 
 
-def _pref_rows(store: NotebookBackend) -> list[tuple[str, str]]:
-    with store._lock:  # noqa: SLF001
-        rows = store._conn.execute(  # noqa: SLF001
-            "SELECT key, value FROM preferences ORDER BY key ASC"
-        ).fetchall()
-    return [(str(r[0]), str(r[1])) for r in rows]
-
-
-def _set_pref(store: NotebookBackend, key: str, value: str) -> None:
-    from datetime import datetime, timezone
-
-    with store._lock:  # noqa: SLF001
-        store._conn.execute(  # noqa: SLF001
-            "UPDATE preferences SET value = ?, source = 'user', updated_at = ? WHERE key = ?",
-            (value, datetime.now(timezone.utc).isoformat(), key),
-        )
-        store._conn.commit()  # noqa: SLF001
-
-
-def _delete_pref(store: NotebookBackend, key: str) -> bool:
-    with store._lock:  # noqa: SLF001
-        cur = store._conn.execute("DELETE FROM preferences WHERE key = ?", (key,))  # noqa: SLF001
-        store._conn.commit()  # noqa: SLF001
-    return cur.rowcount > 0
-
-
 def _person_value(p) -> str:
     parts = []
     if p.relationship:
@@ -93,7 +70,10 @@ def collect_items(store: NotebookBackend) -> list[MemoryItem]:
     people = list_active_people(store)
     with store._lock:
         from_contacts = set(source_people(store._conn))
-    items = [MemoryItem("preference", k, k.replace("_", " "), v) for k, v in _pref_rows(store)]
+    items = [
+        MemoryItem("preference", fact.key, fact.key.replace("_", " "), fact.value)
+        for fact in PreferenceStore(store._conn, store._lock).list_preferences()
+    ]
     items += [MemoryItem("person", str(p.id), p.name, _person_value(p), SOURCE if p.id in from_contacts else "")
               for p in people]
     items += [MemoryItem("note", str(n.id), "note", _one_line(n.body)) for n in list_active_notes(store)]
@@ -141,7 +121,9 @@ def resolve(items: list[MemoryItem], target: str) -> tuple[MemoryItem | None, st
 
 def forget_item(store: NotebookBackend, item: MemoryItem) -> str:
     if item.kind == "preference":
-        return f"Forgot: {item.line()}." if _delete_pref(store, item.ref) else NOT_FOUND
+        if PreferenceStore(store._conn, store._lock).delete_preference(item.ref):
+            return f"Forgot: {item.line()}."
+        return NOT_FOUND
     backend = store
     if item.kind == "person":
         code = soft_delete_person(backend, int(item.ref))
@@ -158,7 +140,8 @@ def correct_item(store: NotebookBackend, item: MemoryItem, new_value: str, field
         return "I can't store passwords or card numbers. Nothing was changed."
     old = item.line()
     if item.kind == "preference":
-        _set_pref(store, item.ref, value)
+        if not PreferenceStore(store._conn, store._lock).correct_preference(item.ref, value):
+            return NOT_FOUND
         return f"Updated. Was: {old}. Now: {item.label}: {value}."
     backend = store
     if item.kind == "note":
@@ -227,12 +210,22 @@ def try_memory_review(store: NotebookBackend, text: str) -> str | None:
                      and not contains_secret(f"{p.name} {p.relationship}")]
             return "Here's what I learned recently.\n" + "\n".join(lines) if lines else "I haven't learned anything new recently."
     if _REVIEW.match(text):
-        return format_review(collect_items(store))
+        try:
+            return format_review(collect_items(store))
+        except StorageCryptoError as exc:
+            return str(exc)
     return None
 
 
 def handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tuple[str, str] | None:
     """Deterministic memory review/correct/forget. Returns (reply, action) or None to fall through."""
+    try:
+        return _handle_memory_turn(store, chat_id, text)
+    except StorageCryptoError as exc:
+        return str(exc), "memory_storage_error"
+
+
+def _handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tuple[str, str] | None:
     pending = _PENDING.pop(chat_id, None)
     if pending is not None and pending[0] >= time.monotonic():
         _, action, item, new_value = pending

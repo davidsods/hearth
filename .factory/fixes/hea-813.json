@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-31T23:24:49.378468+00:00",
+  "base": "a8146121135716f298dc28daf7d9eee7388a3a12",
+  "branch": "fix/hea-813",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2ce6b-d095-78b2-8f5c-b009592dbb81",
+    "head": null,
+    "start": "e208b7ec1152503ddb1ea4938e5325927de531cb"
+  },
+  "done_when": "Use the verification harness\u2019s existing in-process AppKit accessibility traversal for the HEA-555 pytest run so it can inspect the rendered Connections window without relying on the system accessibility tree. Preserve the existing status, navigation, recovery, mouse, keyboard, and permission assertions. Add a synthetic HEA-813 case that drives the existing five-source default-on and independent rollback checks, with product code and defaults unchanged. Complete Forge cross-family safety review and green CI on the reviewed PR head. On the merged main commit, record a 5/5 feature_eval_run.py result with local qwen4:35b-a3b and passing focused pytest in the Mac test lane. Change only: HearthApp/Verification/ConnectionsAXChecks.swift, tests/test_hea555_connections_ax.py, evals/features/hea813-connections-mac-verification.yaml. Add a NEW eval case at evals/features/hea813-connections-mac-verification.yaml naming HEA-813. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-31T23:24:49.354386+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:25:00.464787+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "b71cbdce368f9702653d97a9d0e3a45c0c281f55",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-813 slice: Follow-up for HEA-797: Default-on: show Connect and Disconnect for Files, Calendar, Email, Contacts and Apple Notes in Connections",
+  "worker": "codex"
+}

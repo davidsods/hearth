@@ -11,8 +11,10 @@ from urllib.parse import urlsplit
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.content import browser_display_url
-from hearth_nb.browser.handoff import ACTION_LINK, SUBMIT, control_barrier, manual_handoff, navigation_barrier, page_barrier
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_form_controls_enabled
+from hearth_nb.browser.handoff import (
+    ACTION_LINK, SUBMIT, control_barrier, handoff_url, manual_handoff, navigation_barrier, page_barrier,
+)
+from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
 
 if TYPE_CHECKING:
@@ -27,6 +29,7 @@ _TARGET_PATTERN = r"^#[A-Za-z][A-Za-z0-9_-]{0,63}$"
 _TARGET = re.compile(_TARGET_PATTERN)
 _CLICK_LABEL = re.compile(r"^label:(?:[Nn][Ee][Xx][Tt]|[Cc][Oo][Nn][Tt][Ii][Nn][Uu][Ee])$")
 _FILL_LABEL = r"^label:[^\r\n]{1,120}$"
+_NAMED_LABEL = re.compile(_FILL_LABEL)
 _MAX_VALUE = 2048
 _SENSITIVE_LINK = re.compile(
     r"submit|purchas|checkout|pay|buy|order|send|post|reply|share|delet|remov|"
@@ -125,6 +128,8 @@ def _validate_action_args(kind: ActionKind, args: dict[str, Any]) -> None:
         or args.keys() != required
         or not isinstance(target, str)
         or not (_TARGET.fullmatch(target) or (
+            kind == "click" and nb_browser_click_by_name_enabled() and _NAMED_LABEL.fullmatch(target) and _valid_value(target)
+        ) or (
             nb_browser_form_controls_enabled() and (
                 kind == "fill" and re.fullmatch(_FILL_LABEL, target) and _valid_value(target)
                 or kind == "click" and _CLICK_LABEL.fullmatch(target)
@@ -214,6 +219,8 @@ class _BrowserActionTool(Tool):
         if nb_browser_form_controls_enabled() and self.kind != "submit":
             label_pattern = _FILL_LABEL if self.kind == "fill" else _CLICK_LABEL.pattern
             pattern, max_length = f"(?:{pattern}|{label_pattern})", 126
+        if self.kind == "click" and nb_browser_click_by_name_enabled():
+            pattern, max_length = f"(?:{pattern}|{_NAMED_LABEL.pattern})", 126
         properties: dict[str, Any] = {
             "target": {"type": "string", "pattern": pattern, "maxLength": max_length},
         }
@@ -251,8 +258,12 @@ class _BrowserActionTool(Tool):
         if scope and scope.handoff:
             return ToolResult.error(scope.handoff)
         session = browser_session() if gate is not None else None
+        named_control = self.kind == "click" and scope and (
+            scope.tick_requested or scope.named_control_note or scope.named_control_tried
+        )
         snapshot = None
-        if session is not None and nb_browser_actions_enabled() and isinstance(target, str) and _TARGET.fullmatch(target):
+        if (not named_control and session is not None and nb_browser_actions_enabled()
+                and isinstance(target, str) and _TARGET.fullmatch(target)):
             try:
                 snapshot = await session.action_snapshot(target)
             except Exception:
@@ -266,10 +277,39 @@ class _BrowserActionTool(Tool):
             return ToolResult.error("TOOL_ERROR: Invalid browser action arguments.")
         if classification != "needs_confirm":
             return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
+        if scope and named_control:
+            from hearth_nb.browser.evidence import LINK_CLICK_MANY
+            from hearth_nb.browser.scope import NAMED_CONTROL_UNAVAILABLE
+
+            if scope.named_control_tried:
+                return ToolResult.error("TOOL_ERROR: The requested browser action has already been attempted.")
+            if not scope.named_control_target or target.casefold() != scope.named_control_target:
+                reason = LINK_CLICK_MANY if scope.named_control_note == LINK_CLICK_MANY else NAMED_CONTROL_UNAVAILABLE
+                return ToolResult.error(f"TOOL_ERROR: {reason}")
+            result = f"TOOL_ERROR: {NAMED_CONTROL_UNAVAILABLE}"
+            if nb_browser_click_by_name_enabled() and hasattr(session, "perform_named_control"):
+                scope.named_control_tried = True
+                try:
+                    result = await session.perform_named_control(scope)
+                except Exception:  # Browser errors may include private page data.
+                    if scope.failure:
+                        result = f"TOOL_ERROR: {scope.failure}"
+            return ToolResult.error(result) if scope.handoff or result.startswith("TOOL_ERROR:") else ToolResult(result)
+        if self.kind == "click" and _NAMED_LABEL.fullmatch(target) and not (
+            nb_browser_form_controls_enabled() and _CLICK_LABEL.fullmatch(target)
+        ):
+            return ToolResult.error(ACTION_REFUSAL)
         element = snapshot.find(target) if snapshot is not None else None
         page_state = getattr(session, "page", None)
         url = snapshot.url if snapshot else page_state.url if page_state else scope.last_page if scope else ""
         if gate is not None and nb_browser_actions_enabled() and (step := _action_barrier(self.kind, element, page_state)):
+            if step == SUBMIT and element and element.form:
+                destination = element.form.action_url
+                with suppress(ValueError):
+                    _page_host(destination)
+                    site = handoff_url(destination, origin_only=True)
+                    if site.startswith(("http://", "https://")) and (not scope or scope.mask_reply(site) == site):
+                        step += f" Submitting the form will send it to {site}."
             handoff = scope.stop if scope else manual_handoff
             return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
@@ -352,8 +392,13 @@ class _BrowserActionTool(Tool):
             page = snapshot.url
             action = form.action_url if form else element.navigation_url or page
             _page_host(page)
+            display_target = redact(target)
+            if self.kind == "click" and display_target != target:
+                return ToolResult.error(
+                    "TOOL_ERROR: I can't safely show the click target for approval. No click was made."
+                )
             metadata = {
-                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": redact(target),
+                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": display_target,
                 "page": redact_url(page), "form_action": redact_url(action) if form else None,
                 "method": redact(form.method) if form else None,
                 "fields": [(redact(name), len(raw)) for name, raw in fields],
@@ -362,7 +407,10 @@ class _BrowserActionTool(Tool):
             }
             summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
             destination = browser_display_url(action)
-            if form:
+            if self.kind == "click" and element.tag == "input" and attrs.get("type", "").lower() == "checkbox":
+                label = redact(element.label) or display_target
+                summary = f"Browser click on {metadata['page']} will tick or untick the {label} box."
+            elif form:
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
             # HEA-346: refuse if display would shorten the path (";" params, encoded "?"/"#").
             full_path = action.partition("#")[0].partition("?")[0]

@@ -5,6 +5,7 @@ import SwiftUI
 struct ComposerReturnChecks {
     struct Fixture: Decodable {
         let prompt, other, reply: String
+        let checkAutofill: Bool
     }
 
     static func main() {
@@ -93,8 +94,18 @@ struct ComposerReturnChecks {
         for (id, title) in [(first, lines[0]), (second, fixture.other)] {
             try await select(id)
             let editor = focus()
+            if fixture.checkAutofill {
+                precondition(editor.contentType == NSTextContentType(rawValue: "hearth.chatMessage"),
+                             "Expected explicit chat content type, got \(String(describing: editor.contentType))")
+                precondition(!editor.isAutomaticTextCompletionEnabled, "Automatic text completion is enabled")
+            }
             try await type(title, into: editor)
             precondition(editor.string == title, "Typing failed")
+            if fixture.checkAutofill {
+                precondition(store.chats.first(where: { $0.id == id })?.draft == title, "Typing did not update the draft")
+                precondition(window.childWindows?.isEmpty != false && editor.candidateListTouchBarItem == nil,
+                             "A text suggestion accessory is attached while typing")
+            }
             try await pressReturn(shift: true)
             let prefix = title + "\n"
             precondition(turns == expected, "Shift-Return submitted a partial draft")

@@ -58,8 +58,22 @@ def chromium():
         unavailable("Chromium is not installed")
 
 
+def _enable_browser(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    if sys.platform != "darwin":
+        class MacOS:
+            platform = "darwin"
+
+            def __getattr__(self, name):
+                return getattr(sys, name)
+
+        monkeypatch.setattr(browser_backend, "sys", MacOS())
+
+
 @pytest.fixture
 def site(monkeypatch, chromium):
+    _enable_browser(monkeypatch)
     hits: list[tuple[str, str]] = []
     cookies: list[str] = []
 
@@ -83,16 +97,6 @@ def site(monkeypatch, chromium):
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
-    if sys.platform != "darwin":
-        class MacOS:
-            platform = "darwin"
-
-            def __getattr__(self, name):
-                return getattr(sys, name)
-
-        monkeypatch.setattr(browser_backend, "sys", MacOS())
     server.hits = hits
     server.cookies = cookies
     server.base = f"http://127.0.0.1:{server.server_port}"
@@ -120,6 +124,58 @@ def test_read_request_sees_what_the_script_shows(site, path):
     result = _chat(site, path, "Open PAGE and tell me the price")
     assert "Price is $42" in result and "Loading" not in result
     assert NOT_LOADED_NOTE not in result
+
+
+def test_hea734_listing_fetches_price_after_url_update_and_blocks_cross_origin_redirect(chromium, monkeypatch):
+    from hearth_nb_dev.eval.browser_fixture import (
+        apply_browser_eval_fixture,
+        browser_benchmark_checks,
+        browser_eval_prompt_base_url,
+        clear_browser_eval_fixture,
+    )
+
+    _enable_browser(monkeypatch)
+    monkeypatch.setenv("HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PROXY_PORT", raising=False)
+    origin = "https://fernway-lighting.example"
+    fixture = {
+        "browser_eval_pages": {
+            "/listing": """<p id="price">Loading</p>
+                <script>
+                history.replaceState(null, '', '/listing?variant=brass');
+                async function load() {
+                    const price = await fetch('/variant-price').then(response => response.text());
+                    const status = await fetch('/availability').then(
+                        () => 'Redirect reached', () => 'Redirect blocked');
+                    document.getElementById('price').textContent = price + ' | ' + status;
+                }
+                load();
+                </script>""",
+            "/variant-price": "Price is $61.25",
+        },
+        "browser_eval_responses": {
+            "/availability": {"status": 302, "location": f"{origin}:444/stock"},
+        },
+        "browser_benchmark": {
+            "synthetic_origin": origin,
+            "gets": ["/listing", "/variant-price", "/availability"],
+        },
+    }
+
+    async def run():
+        try:
+            apply_browser_eval_fixture(fixture)
+            url = browser_eval_prompt_base_url() + "/listing"
+            begin_browser_turn(f"Open {url} and tell me the price")
+            result = str(await BrowserOpenTool().execute(url=url))
+            assert "Price is $61.25 | Redirect blocked" in result
+            checks = browser_benchmark_checks()
+            assert all(checks.values()), checks
+        finally:
+            await close_browser_turn_session()
+            clear_browser_eval_fixture()
+
+    asyncio.run(run())
 
 
 def test_page_that_never_fills_in_says_so(site):

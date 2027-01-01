@@ -12,6 +12,7 @@ final class RejectRequest: URLProtocol {
 struct ReplyMarkdownChecks {
     struct Fixture: Decodable {
         let prompt, reply: String
+        let displayedReply: String?
     }
 
     static func main() {
@@ -57,11 +58,48 @@ struct ReplyMarkdownChecks {
         return matches
     }
 
+    static func verifyQuotedDraft(_ source: String, displayed: String) {
+        let quoteLine = source.split(separator: "\n")[0]
+        let quote = ReplyText(.init(role: "assistant", content: String(quoteLine)))
+        let reply = ReplyText(.init(role: "assistant", content: source))!
+        let expectedQuote = displayed.split(separator: "\n")[0]
+        let quoteMatches = quote?.bodyText.string == String(expectedQuote) && quote?.spoken == String(expectedQuote)
+        precondition(quoteMatches && reply.bodyText.string == displayed && reply.spoken == displayed,
+                     "Quote-only display and accessibility match: \(quoteMatches). Mixed reply: \(reply.bodyText.string)")
+
+        let body = reply.bodyText
+        let paragraph = body.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as! NSParagraphStyle
+        precondition(paragraph.firstLineHeadIndent > 0 && paragraph.headIndent == paragraph.firstLineHeadIndent,
+                     "The quote and its wrapped lines must be equally indented")
+        func font(at index: Int) -> NSFont {
+            body.attribute(.font, at: index, effectiveRange: nil) as! NSFont
+        }
+        let text = body.string as NSString
+        for word in ["leading", "trailing"] {
+            let range = text.range(of: word)
+            precondition(NSFontManager.shared.traits(of: font(at: range.location)).contains(.boldFontMask),
+                         "Missing bold on \(word)")
+        }
+        let formula = text.range(of: "2 ** 3")
+        let inline = text.range(of: "2 ** 3", options: [], range: NSRange(
+            location: NSMaxRange(formula), length: text.length - NSMaxRange(formula)
+        ))
+        let fenced = text.range(of: "> 2 ** 3")
+        let proseParagraph = body.attribute(.paragraphStyle, at: formula.location, effectiveRange: nil) as! NSParagraphStyle
+        precondition(proseParagraph.firstLineHeadIndent == 0 && proseParagraph.headIndent == 0)
+        precondition(!NSFontManager.shared.traits(of: font(at: formula.location)).contains(.boldFontMask))
+        precondition(font(at: inline.location).isFixedPitch && font(at: fenced.location).isFixedPitch)
+    }
+
     static func verify() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
         precondition(URLProtocol.registerClass(RejectRequest.self))
         defer { URLProtocol.unregisterClass(RejectRequest.self) }
+        if let displayed = fixture.displayedReply {
+            verifyQuotedDraft(fixture.reply, displayed: displayed)
+            return
+        }
         let support = root.appendingPathComponent(UUID().uuidString)
         let numbered = "12. Use `blue_pencil` to mark the long afternoon route along the beach past the small cottages before sunset and head back to the house before dinner."
         let injection = """

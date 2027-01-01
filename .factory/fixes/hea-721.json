@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T00:17:54.025313+00:00",
+  "base": "075eb24e44de746187e07fd45b43e5d87f6384a4",
+  "branch": "fix/hea-721",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c44f-a76b-7971-87e3-b944512a56f6",
+    "head": null,
+    "start": "f4a97777498dd2ec2b811a44b0f05900ba88fb3b"
+  },
+  "done_when": "With the new sidebar icon flag enabled, the header renders the bundled Flame Keyhole app icon through AppKit and SwiftUI at the existing 15-by-15-point size, with a crisp Retina rendition. The placeholder outline is removed from MacWorkspace.swift. The flag defaults off and the header keeps the same spacing in both states. Accessibility exposes the existing Hearth label once and hides the decorative image. Wire the new eval case to the native workspace checks through the existing pytest harness using synthetic fixtures, and confirm the actual bundled icon in a local macOS build at 2\u00d7 scale. This slice covers all three acceptance criteria. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea506_mac_workspace.py, evals/features/hea721-mac-brand-icon-flame-keyhole.yaml. Add a NEW eval case at evals/features/hea721-mac-brand-icon-flame-keyhole.yaml naming HEA-721 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "47de36251611c8bb1a01bd7a523453c45f1a9fde3a0a3e870d1a5f3aa14427d0",
+    "changed": "28922decd937a137066c5955ea5178316638e7cd6ff30b7311b432c5309dd565",
+    "commit": "ecff93699f3821a18d06dce2ba7d25f31b5db701",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "fe809562-cc2e-4ffd-87a1-c98ccb57e84f",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "fb310caa56b6dd6ec6238c6fdb877495cc47a1cdae58afd6ca269c94549217a1",
+      "proof": "c093e8d0bdb88000b66a9c3f522d5f691e37a75e0c77eef8b6b7cb92c3fbe14a",
+      "requirements": "cae150daaf654596a0de497012c5b8d0114bf553fe530d47c4f6b5b2bd09bf55",
+      "review_level": "P1",
+      "tests_workflows": "dd869bbc97fcceadf56acb92a53ddef911b9bcb56b5301a5d772c2a56de270e2"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T00:17:54.008498+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T00:18:02.607545+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T00:28:00.572137+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "c9ee57b94fa1b756f1e576ac5b4b8ffeec152727",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-721 slice: Mac app: render the Flame Keyhole icon in the sidebar header instead of an empty square outline",
+  "worker": "codex"
+}

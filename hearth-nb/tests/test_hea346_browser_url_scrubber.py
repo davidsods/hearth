@@ -104,13 +104,13 @@ def test_scrubber_keeps_prose_when_only_the_query_looks_like_an_instruction() ->
     assert sanitize_browser_text(text) == "Ready? Click Continue. https://example.com/x"
 
 
-def _form_action(monkeypatch, action_url, fields):
+def _form_action(monkeypatch, action_url, fields, *, submit=False, submit_button=False):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
-    from hearth_nb.browser.actions import BrowserClickTool
+    from hearth_nb.browser.actions import BrowserClickTool, BrowserSubmitTool
     from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
     from hearth_nb.tools.gated import ApprovalGatedTool
     from hearth_nb_dev.eval.action_fixture import action_fixture_snapshot, telegram_approval_proof
@@ -118,19 +118,26 @@ def _form_action(monkeypatch, action_url, fields):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     snapshot = action_fixture_snapshot({
-        "target": "#apply", "tag": "input", "attrs": [["type", "checkbox"]],
+        "target": "#apply", "tag": "input", "attrs": [["type", "submit" if submit or submit_button else "checkbox"]],
         "form": {"action_url": action_url, "method": "POST", "fields": fields},
     }, inert_document=False)
     outcome = {}
 
     async def flow():
         gate = ApprovalGate(PendingApprovalStore())
-        set_browser_session(SimpleNamespace(action_snapshot=AsyncMock(return_value=snapshot), close=AsyncMock()))
+        session = SimpleNamespace(
+            action_snapshot=AsyncMock(return_value=snapshot), perform_action=AsyncMock(),
+            perform_local_action=AsyncMock(), close=AsyncMock(),
+        )
+        set_browser_session(session)
+        tool = BrowserSubmitTool() if submit else BrowserClickTool()
         try:
             with telegram_approval_proof("sender", (1, None)):
                 outcome["result"] = await ApprovalGatedTool(
-                    BrowserClickTool(), gate=gate, chat_id="chat").execute(target="#apply")
+                    tool, gate=gate, chat_id="chat").execute(target="#apply")
             outcome["pending"] = gate.get_pending("chat")
+            session.perform_action.assert_not_awaited()
+            session.perform_local_action.assert_not_awaited()
         finally:
             take_browser_session(("chat", "sender"))
             await close_browser_turn_session()
@@ -164,10 +171,17 @@ def test_approval_refuses_when_display_would_shorten_the_target_path(monkeypatch
     assert outcome["result"] == ACTION_REFUSAL and outcome["result"].is_error
 
 
-def test_approval_prompt_for_a_plain_path_is_unchanged(monkeypatch) -> None:
-    outcome = _form_action(monkeypatch, "https://actions.example/apply/confirm?v=2", [["terms", "accepted"]])
-    assert outcome["pending"] is not None
-    assert "Form POST https://actions.example/apply/confirm" in outcome["pending"].payload["confirm_prompt"]
+@pytest.mark.parametrize("submit", [False, True])
+def test_final_submission_handoff_names_redacted_destination(monkeypatch, submit) -> None:
+    outcome = _form_action(
+        monkeypatch, "https://destination.example/apply/confirm?v=fixture-query#fixture-fragment",
+        [["terms", "accepted"]], submit=submit, submit_button=True,
+    )
+    assert outcome["pending"] is None
+    result = outcome["result"]
+    assert "Manual step: Review the form and submit it on the website." in result
+    assert "Submitting the form will send it to https://destination.example." in result
+    assert "fixture-query" not in result and "fixture-fragment" not in result
 
 
 def test_url_matching_stops_at_quotes_commas_and_markup() -> None:

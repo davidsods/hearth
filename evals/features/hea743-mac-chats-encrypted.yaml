@@ -1,0 +1,40 @@
+# The native pytest drives saved bytes, reload, search, and failure handling.
+name: hea743-mac-chats-encrypted
+cases:
+  - name: hea743-seal-and-reopen
+    inputs:
+      prompt: "Explain the synthetic violet comet."
+    metadata:
+      source: HEA-743
+      flag: hearth.macChatEncryption.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "The violet comet is a synthetic example."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "The violet comet is a synthetic example."
+  - name: hea743-migrate-archived-chat
+    inputs:
+      prompt: "Find the synthetic amber lantern."
+    metadata:
+      source: HEA-743
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "The amber lantern is in the archive."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "The amber lantern is in the archive."
+  - name: hea743-preserve-original-on-failure
+    inputs:
+      prompt: "Explain the synthetic copper kite."
+    metadata:
+      source: HEA-743
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "The copper kite is a synthetic example."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "The copper kite is a synthetic example."

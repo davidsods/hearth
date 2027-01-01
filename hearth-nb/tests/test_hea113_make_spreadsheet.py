@@ -564,3 +564,128 @@ def test_telegram_retry_recognizes_legacy_sent_record(
 
 def test_edit_without_a_sheet_falls_through(tmp_path: Path, flag_on: None) -> None:
     assert _run(tmp_path, "add totals") is None
+
+
+@pytest.mark.parametrize(
+    "outcome", ["save", "cancel", "collision", "expired", "missing-directory", "not-a-directory"],
+)
+def test_hea732_local_budget_requires_one_verified_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag_on: None, outcome: str,
+) -> None:
+    import re
+
+    from hearth_nb.app import HearthSettings, chat
+
+    home = tmp_path / "home"
+    documents = home / "Documents"
+    home.mkdir()
+    if outcome == "not-a-directory":
+        documents.touch()
+    elif outcome != "missing-directory":
+        documents.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    data = tmp_path / "data"
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:1/v1", ollama_model="synthetic",
+        ollama_num_ctx=4096, ollama_api_key="", ollama_keep_alive="0",
+        ollama_preload_on_startup=False, ollama_reasoning_effort=None,
+        data_dir=data, intent_router_mode="off", tracing_enabled=False,
+    )
+    deliveries: list[str] = []
+    staged: list[Path] = []
+    message_id = 0
+
+    def record_write(spec: Spec, path: Path) -> None:
+        assert not path.is_relative_to(documents)
+        staged.append(path)
+        write_xlsx(spec, path)
+
+    monkeypatch.setattr(turn, "write_xlsx", record_write)
+
+    def say(message: str, *, sender: str = "42", room: str = "42", verified: bool = True) -> str:
+        nonlocal message_id
+        message_id += 1
+        return asyncio.run(chat(
+            message, settings=settings, chat_id=room, user_id=sender,
+            trace_channel="telegram", prefetch_eligible=verified,
+            source_message_id=str(message_id), channel_deliveries=deliveries,
+        ))
+
+    def assert_no_spreadsheet_state() -> None:
+        assert not (data / "files").exists()
+        assert not list(home.rglob("*.xlsx"))
+        assert not list(tmp_path.rglob(".spreadsheet-*"))
+        assert not staged
+        assert not deliveries
+
+    request = "Make a budget XLSX and save it locally: Rent $1200, Groceries $85.50"
+    preview = say(request)
+    destination = documents / "Budget.xlsx"
+    assert destination.as_posix() in preview
+    token = re.search(r"confirm spreadsheet ([0-9a-f]+)", preview)
+    assert token
+    confirmation = token[0]
+    assert_no_spreadsheet_state()
+
+    if outcome in {"missing-directory", "not-a-directory"}:
+        assert "if the Documents folder exists" in preview
+        assert "The Documents folder must already exist" in say(confirmation)
+        assert "does not match" in say(confirmation)
+        assert_no_spreadsheet_state()
+        if outcome == "not-a-directory":
+            assert documents.is_file()
+        else:
+            assert not documents.exists()
+        return
+
+    if outcome == "save":
+        wrong_preview = say(confirmation + "0")
+        assert "does not match" in wrong_preview
+        assert_no_spreadsheet_state()
+        wrong_sender = say(confirmation, sender="43", verified=False)
+        assert "verified private Telegram" in wrong_sender
+        assert_no_spreadsheet_state()
+        wrong_chat = say(confirmation, sender="43", room="43")
+        assert "does not match" in wrong_chat
+        assert_no_spreadsheet_state()
+    elif outcome in {"cancel", "expired"}:
+        if outcome == "cancel":
+            cancelled = say(confirmation.replace("confirm", "cancel", 1))
+            assert "Cancelled" in cancelled
+        else:
+            expired_at = turn._LOCAL_PENDING[data, "42", "42"].expires_at
+            monkeypatch.setattr(turn, "time", SimpleNamespace(monotonic=lambda: expired_at))
+        assert_no_spreadsheet_state()
+        assert "does not match" in say(confirmation)
+        assert_no_spreadsheet_state()
+        return
+    else:
+        destination.write_bytes(b"existing file")
+
+    reply = say(confirmation)
+    assert destination.as_posix() in reply
+    if outcome == "collision":
+        assert "already exists" in reply
+        assert destination.read_bytes() == b"existing file"
+    else:
+        assert "Saved" in reply
+        workbook = load_workbook(destination)
+        try:
+            ws = workbook.active
+            assert list(ws.values) == [
+                ("Item", "Amount"), ("Rent", 1200), ("Groceries", 85.5), ("Total", "=SUM(B2:B3)"),
+            ]
+            assert ws["B2"].data_type == ws["B3"].data_type == "n"
+            assert ws["B2"].number_format == ws["B3"].number_format == '"$"#,##0.00'
+        finally:
+            workbook.close()
+
+    original = destination.read_bytes()
+    assert "does not match" in say(confirmation)
+    assert destination.read_bytes() == original
+    assert list(documents.iterdir()) == [destination]
+    assert len(staged) == 1
+    assert not staged[0].parent.exists()
+    assert not (data / "files").exists()
+    assert not deliveries

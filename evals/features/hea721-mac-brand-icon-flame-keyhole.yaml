@@ -1,0 +1,20 @@
+# The native workspace pytest renders this case with a synthetic profile.
+name: hea721-mac-brand-icon-flame-keyhole
+cases:
+  - name: hea721-sidebar-renders-bundled-flame-keyhole
+    inputs:
+      prompt: Open the Hearth workspace.
+    metadata:
+      source: HEA-721
+      flag: hearth.macWorkspace.sidebarIcon.enabled
+      label: Hearth
+      icon_points: 15
+      scale: 2
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Hearth workspace is open.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Hearth workspace is open.

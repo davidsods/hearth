@@ -1,0 +1,34 @@
+# ComposerUndoDraftChecks uses these inputs to verify native editor state and submission.
+# The recorded full-turn replay checks only the synthetic reply.
+name: hea588-mac-undo-stale-draft
+cases:
+  - name: hea588-undo-to-empty
+    inputs:
+      prompt: " red "
+    metadata:
+      source: HEA-588
+      flag: hearth.macWorkspace.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."
+  - name: hea588-undo-redo-and-send
+    inputs:
+      prompt: " red "
+    metadata:
+      source: HEA-588
+      flag: hearth.macWorkspace.enabled
+      suffix: " kite "
+      prior_draft: "blue bird"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

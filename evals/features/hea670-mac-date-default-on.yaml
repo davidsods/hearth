@@ -1,0 +1,18 @@
+# Synthetic case: Mac chat date clock is on when the preference is unset.
+name: hea670-mac-date-default-on
+cases:
+  - name: hea670-mac-date-default-on
+    inputs:
+      prompt: What is today's date on my Mac?
+    metadata:
+      source: HEA-670
+      flag: hearth.macLocalClock.enabled
+      flag_default: "on"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Today is Thursday, January 1, 2026 on your Mac.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Today is Thursday, January 1, 2026 on your Mac.

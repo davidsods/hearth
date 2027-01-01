@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-29T22:33:00.086003+00:00",
+  "base": "a64abb00b8fc77956712ac10498bdc4f6fff3f4e",
+  "branch": "fix/hea-714",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c3ef-b741-74b1-9374-9ba53f4c3cb2",
+    "head": null,
+    "start": "e3e4f9129d83fc436487aec25fbadd9a01e61ddb"
+  },
+  "done_when": "A running com.hearth.nb engine publishes its PID and configured database through the existing scope marker when HEARTH_NB_CONNECTION_SCOPES is unset. Explicit 0 still disables publication. The new synthetic case drives pytest checks that a fresh profile denies calendar, mail, and folder access until the user selects a source, and that publishing the marker preserves saved selections. Make the existing flag-off tests set 0 explicitly and regenerate docs/flags.md with scripts/gen-flags-table.py. The app\u2019s Start Engine or Retry action, its unavailable-state explanation, and default-on Notifications Connect/Disconnect remain for follow-up. Change only: hearth-nb/src/hearth_nb/flags.py, hearth-nb/tests/test_hea508_connection_scopes.py, hearth-nb/tests/test_hea516_index_clear.py, docs/flags.md, evals/features/hea714-connections-scope-service-ready.yaml. Add a NEW eval case at evals/features/hea714-connections-scope-service-ready.yaml naming HEA-714 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "da17f713f3aae1b6c666e642e4561b2ebadad1d58ceb14d269f90e78d0bd6287",
+    "changed": "2f352e0e95502e88eafa872de30cde183c0670eef6b53b23c6eb7b8387cd3c97",
+    "commit": "77eebf5bfb2c04e0de4531da2b49464c1e09fcb0",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "a6449612-f435-40d7-9a0a-1cf60b3edd1e",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "383da4f9e38b0b3d874cf15d0f9917534fc188213c7e38c4d9663abcea906c43",
+      "proof": "5fb3fd990a9c111c352641d55cc0cce6fedc2549d7d58eed8e466d58454d55b5",
+      "requirements": "79db2174a1cd82cc2fa4c68291c1e424650a1774782669edc2823ee144a5f741",
+      "review_level": "P1",
+      "tests_workflows": "b95345301049ea27f4a2a79c7bfe34290403a3cabc48b8fde5a783f4f2492cda"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T22:33:00.072349+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T22:33:14.911691+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T22:42:30.708786+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "db3e056ad2220979790560c2fd09fb01f64fe5fc",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-714 slice: Connections: start and verify the hearth-nb scope service so Connections never dead-ends on Access controls unavailable",
+  "worker": "codex"
+}

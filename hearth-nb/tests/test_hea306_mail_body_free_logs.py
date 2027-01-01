@@ -31,6 +31,7 @@ _MAIL_TURNS = (
 
 @pytest.fixture
 def mailbox(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     sentinel = f"HEA306-SENTINEL-{uuid4().hex}"
     message = {
         "message_id": "306",
@@ -124,6 +125,11 @@ def _assert_log_privacy(data_dir: Path, caplog, sentinel: str) -> None:
 def test_mail_logs_contain_only_metadata(mailbox, mode, monkeypatch, caplog):
     message, sentinel, data_dir = mailbox
     if mode != "fixture":
+        data_dir.mkdir(exist_ok=True)
+        (data_dir / "connection-scopes.json").write_text(
+            json.dumps({"email": {"account": "fixture-mail", "label": "Synthetic Mail", "path": ["Inbox"]}})
+        )
+
         def simulate_osascript(args, **kwargs):
             assert args[0] == "osascript"
             if mode == "timeout":
