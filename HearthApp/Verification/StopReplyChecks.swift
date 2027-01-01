@@ -465,7 +465,7 @@ struct StopReplyChecks {
         let corrected = prompt + " people"
         let saved = guarded + " people"
         try await pressReturn(shift: false)
-        precondition(pending[corrected] != nil)
+        try await waitUntil { pending[corrected] != nil }
         store.stopText(in: first, task: stopped)
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
         let retry = store.chats[0].pendingText!
