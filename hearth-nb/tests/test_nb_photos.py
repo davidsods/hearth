@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -541,14 +542,31 @@ def test_failed_second_photo_does_not_replay_first_ocr_on_followup(
     assert "42.50" not in stored.image_block
 
 
-def test_apple_vision_disable_flag_is_strictly_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("value", "disabled"), [(None, False), ("typo", False), ("1", True)])
+def test_apple_vision_disable_flag_is_strictly_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str | None, disabled: bool,
+) -> None:
     flag = "HEARTH_NB_PHOTO_APPLE_VISION_DISABLED"
-    monkeypatch.delenv(flag, raising=False)
-    assert not is_flag_enabled(flag)
-    monkeypatch.setenv(flag, "typo")
-    assert not is_flag_enabled(flag)
-    monkeypatch.setenv(flag, "1")
-    assert is_flag_enabled(flag)
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:9")
+    if value is None:
+        monkeypatch.delenv(flag, raising=False)
+    else:
+        monkeypatch.setenv(flag, value)
+    monkeypatch.setattr("hearth_nb.photos.pipeline.transcribe_local_photo", AsyncMock(return_value=None))
+    settings = load_settings()
+    fallback_text = "Synthetic receipt text"
+    block, immediate = asyncio.run(prepare_photo_turn(
+        settings, download_path=_RECEIPT, declared_bytes=None,
+        ocr_backend=FakePhotoOcr(text=fallback_text),
+    ))
+
+    assert is_flag_enabled(flag) is disabled
+    if disabled:
+        assert (block, immediate) == (None, OCR_SETUP_REPLY)
+    else:
+        assert immediate is None
+        assert block is not None
+        assert fallback_text in photo_prompt.excerpt_from_rendered_image_text(block)
 
 
 @pytest.mark.parametrize(
@@ -662,6 +680,7 @@ def test_qwen_photo_transcription_and_fallback(
                     monkeypatch.setenv("no_proxy", "")
                 block, immediate = asyncio.run(prepare_photo_turn(
                     settings, download_path=path, declared_bytes=path.stat().st_size,
+                    ocr_backend=FakePhotoOcr(raise_error=True),
                 ))
             else:
                 reply = asyncio.run(deliver_inbound_photo_turn(
