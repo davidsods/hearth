@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T15:36:32.982894+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T15:36:45.599002+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "87408a1dfde2b87c3d51b19d3393be5c9ffc2fce",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-801 slice: Spreadsheets: create an Excel workbook from chat with a destination preview and confirmation (HEA-732 follow-up)"
+  "why": "HEA-801 slice: Spreadsheets: create an Excel workbook from chat with a destination preview and confirmation (HEA-732 follow-up)",
+  "worker": "codex"
 }
