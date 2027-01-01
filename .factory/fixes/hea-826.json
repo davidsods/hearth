@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T12:28:52.591382+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T12:29:07.681439+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "6ff43b676721d14084c5944aafcb84170ab27a6d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-826 slice: Mac chat: show Stop while Hearth replies even when reminders and checks are on (the default)"
+  "why": "HEA-826 slice: Mac chat: show Stop while Hearth replies even when reminders and checks are on (the default)",
+  "worker": "codex"
 }
