@@ -29,7 +29,7 @@ def test_live_revocation_closes_one_server_and_refuses_stale_handles(
         {
             "name": name,
             "command": sys.executable,
-            "args": [str(fixture)],
+            "args": [str(fixture), str(tmp_path / name)],
             "allowed_tools": ["echo"],
             "env": {"FIXTURE_SERVER": name},
         }
@@ -45,7 +45,8 @@ def test_live_revocation_closes_one_server_and_refuses_stale_handles(
     async def observe_stdio(server, *args, **kwargs):
         async with real_stdio(server, *args, **kwargs) as streams:
             yield streams
-        closed.add(server.env["FIXTURE_SERVER"])
+        # Linux rewrites configured env keys, while both launchers preserve fixture args.
+        closed.add(Path(server.args[-1]).name)
 
     async def observe_call_tool(client, name, arguments=None, **kwargs):
         requests.append(arguments["message"])
