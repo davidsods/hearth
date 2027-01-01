@@ -16,6 +16,28 @@ Draft PRs skip jobs that gate on `draft == false`. **Pull requests** always run 
 
 ## Forge verification and ready PRs (Dec 31, 2026)
 
+### Dispatcher checks and shared-core merges
+
+- Every Forge pytest invocation passes a unique `--basetemp` under its worktree
+  or verification scratch directory. Forge cleans it up after the run, including
+  retries and main-baseline checks.
+- Forge reserves shared-core merge time only after local checks, an independent
+  CLEAN review of the exact head, and green CI. A failed rebase, conflict merge,
+  local check, review, CI check, or merge gate releases the reservation. A
+  continuous deferral of 30 minutes or a single deferral of at least 30 minutes
+  also releases it.
+- If a clean rebase passes the diff gate but fails the feature-case check or
+  focused pytest, Forge runs its normal local fix round on the rebased tree. A
+  passing fix is pushed with a lease pinned to the previous PR head and gets
+  fresh review and CI. A failed fix restores the pre-rebase checkpoint and
+  backs off.
+- Post-merge verification and re-verification run on the current `origin/main`
+  commit once it contains the PR's merge commit. Proof records `verified_sha`
+  alongside `merge_sha`. The merge diff still determines ticket-specific
+  inputs, and the untouched-files main-baseline waiver still applies.
+
+### Verification isolation and ready slots
+
 - Forge runs focused post-merge pytest under the loopback-only Seatbelt profile.
   Four tests can retry without the outer profile because macOS rejects nested
   Seatbelt profiles. The HEA-672 browser install test stays under Seatbelt
