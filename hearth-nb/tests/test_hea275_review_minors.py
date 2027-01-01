@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -41,13 +42,19 @@ def _why_settings(tmp_path: Path) -> Any:
 
 
 def _run_why(settings: Any, tmp_path: Path) -> str:
-    from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
+    with pytest.MonkeyPatch.context() as imports:
+        # Earlier tests can load nanobot's Web UI. Start this turn with a clean
+        # import state so the production guard still catches imports during startup.
+        for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+            imports.delitem(sys.modules, name, raising=False)
 
-    return asyncio.run(
-        run_eval_telegram_turn(
-            settings, tmp_path, prompt="/why", inbound_document=None, prior_messages=None
+        from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
+
+        return asyncio.run(
+            run_eval_telegram_turn(
+                settings, tmp_path, prompt="/why", inbound_document=None, prior_messages=None
+            )
         )
-    )
 
 
 def test_why_eval_turn_uses_registered_command_handler(
