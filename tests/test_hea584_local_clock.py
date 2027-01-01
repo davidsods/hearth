@@ -4,7 +4,7 @@ For live acceptance, leave hearth.macLocalClock.enabled unset (default on) in a 
 from this change, set its chat model to qwen4:35b-a3b, and send LIVE_PROMPTS in
 a new chat. Set HEARTH_HEA584_LIVE_CHAT to that chat's local-chat-v3.json and
 HEARTH_HEA584_LOCAL_DATE to the Mac's YYYY-MM-DD when the date turn was sent.
-Run both prompts in one sitting and inspect the displayed replies as well.
+Send all three prompts, in order, in one sitting and inspect the displayed replies as well.
 """
 
 import json
@@ -99,7 +99,7 @@ def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
 def live_replies():
     transcript = os.environ.get("HEARTH_HEA584_LIVE_CHAT")
     if transcript is None:
-        pytest.skip("requires a fresh Hearth app chat with qwen4:35b-a3b and the clock flag enabled")
+        pytest.skip("requires a fresh Hearth app chat with qwen4:35b-a3b and hearth.macLocalClock.enabled unset (default on)")
     messages = json.loads(Path(transcript).read_text())
     assert [message["role"] for message in messages] == ["user", "assistant"] * len(LIVE_PROMPTS)
     assert tuple(message["content"] for message in messages[::2]) == LIVE_PROMPTS
