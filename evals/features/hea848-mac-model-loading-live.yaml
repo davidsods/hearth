@@ -1,0 +1,16 @@
+# HEA-848 checks the exact reply from the live local model after merge.
+name: hea848-mac-model-loading-live
+cases:
+  - name: hea848-reply-exactly-four
+    inputs:
+      prompt: "Reply with exactly: Four"
+    metadata:
+      source: HEA-848
+      nb_recorded_reply: true
+      nb_mock_only_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "Four"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Four"
