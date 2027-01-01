@@ -171,13 +171,14 @@ _NOTE_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _NOTE_NOUNS = r"(?:notes?|text|passage|paragraph|message|email|article|content|draft|thread|letter|snippet|excerpt)"
-_NOTE_APPS = r"(?:app|application|program|editor|folder|inbox|mac|computer|tool|software)"
+# "... in TextEdit", "... from my inbox": a location after the reference means ordinary chat about notes.
+_NOTE_WHERE = r"(?!(?:\s+[\w']+){0,4}?\s+(?:in|on|from|inside|within)\s+\w)"
 _NOTE_FUNC = r"(?:and|for|into|to|as|more|less|please|briefly|concisely|formally|casually|so|with|but|keep|below|above)"
 # The tail must open with a reference to the note, not merely contain "this" (as in "this app").
 _NOTE_REFERENCE = re.compile(
     rf"[\s,]*(?:(?:of|for|on|about)\s+)?(?:"
-    rf"(?:this|that|these|those|the|my|following)\s+(?:following\s+)?{_NOTE_NOUNS}\b(?!(?:\s+[\w']+){{0,4}}?\s+(?:in|on|from|inside|within)\s+(?:this|that|the|my|your|our)\s+{_NOTE_APPS}\b)(?!\s+(?:in|on|from|inside|within)\b)"
-    rf"|(?:(?:the\s+)?following|this|that|these|those|it|below|above)\b(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
+    rf"(?:this|that|these|those|the|my|following)\s+(?:following\s+)?{_NOTE_NOUNS}\b{_NOTE_WHERE}(?!\s+(?:in|on|from|inside|within)\b)"
+    rf"|(?:(?:the\s+)?following|this|that|these|those|it|below|above)\b{_NOTE_WHERE}(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
     re.IGNORECASE,
 )
 _NOTE_HEAD_MAX = 400
@@ -195,7 +196,7 @@ def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
         if close:
             if ch == close and (ch not in "'’" or not nxt.isalnum()):
                 close = ""
-        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or ((prev.isspace() or prev in "([=") and nxt not in " \t\r")):
+        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or prev.isspace() or prev in "([="):
             close = _CLOSING_QUOTE[ch]
         elif ch in "([":
             depth += 1

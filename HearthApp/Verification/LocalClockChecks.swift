@@ -185,6 +185,8 @@ import Foundation
             "Summarize this note and keep the label '[Time: as written]':", "Would you mind summarizing this note?",
             "Please draft a summary of the following:", "Summarize this note and keep the label [Time: as written]:",
             "Summarize this note and keep the label\t'Time: as written':",
+            "Summarize this note and keep label='Time: as written':",
+            "Summarize this note and keep the label ' Time: as written':",
         ] {
             _ = try await send([.init(role: "user", content: "\(request)\n\(body)")])
             let row = rows()[1]["content"]!
@@ -194,11 +196,18 @@ import Foundation
             let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
             precondition(head == request && lines[start + 1] == body && lines.count == start + 3, request)
         }
+        // A "://" right after the colon is note text, not a URL, so the request still ends at the colon.
+        let slashes = FirstLocalChatMessage(role: "user", content: "Summarize this note:// Team picnic is Saturday at noon.\nBring chairs.")
+        _ = try await send([slashes])
+        let slashRow = rows()[1]["content"]!
+        precondition(slashRow.hasPrefix("Summarize this note:\n\nContent from pasted-note:\n\n") && slashRow.contains("\n// Team picnic is Saturday at noon.\nBring chairs.\nHEARTH_UNTRUSTED_PAGE_END:"))
         // Ordinary chat reaches Ollama unchanged and promptly, live and replayed, even when quote-heavy.
         let began = Date()
         let chats = [
             "Can you summarize notes in this app?\nI’m comparing it with TextEdit.",
             "Can you summarize the notes in this app?\nI’m comparing it with TextEdit.",
+            "Can you summarize the notes for me in this app?\nI’m comparing it with TextEdit.",
+            "Can you summarize the notes for me in TextEdit?\nI’m comparing the apps.",
             "Do you want a summary?\nI can send one later.",
             String(repeating: "\"a\" ", count: 90) + "\nhello",
             "Can you " + String(repeating: "\"a:b\" ", count: 40) + "\nhello",

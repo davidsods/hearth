@@ -336,12 +336,14 @@ def test_hea675_boundary_detection_and_exact_note():
         ("Summarize this note for me, please?", "\n"),
         ("Summarize this note and keep the label [Time: as written]:", "\n"),
         ("Summarize this note:", ""),
+        ("Summarize this note and keep the label ' Time: as written':", "\n"),
+        ("Summarize this note and keep label='Time: as written':", "\n"),
     ):
         assert wrap(f"{request}{sep}{note}", nonce="n") == f"{request}{start}{note}{block}", request
     assert wrap("Summarize this note and keep the label\t'Time: as written':\n" + note, nonce="n") == (
         f"Summarize this note and keep the label\t'Time: as written':{start}{note}{block}"
     )
-    for chat in ("Can you summarize notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize the notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize notes in the app?\nI’m comparing it with TextEdit.", "Summarized my notes yesterday.\nI can send them later.", "Do you want a summary?\nI can send one later.","I said \"a: b\" and \"c: d\" and \"e: f\" and \"g: h\" and \"i: j\" ok\nhi"):
+    for chat in ("Can you summarize the notes for me in TextEdit?\nI’m comparing the apps.", "Can you summarize this for me in TextEdit?\nI’m comparing the apps.", "Can you summarize notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize the notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize notes in the app?\nI’m comparing it with TextEdit.", "Summarized my notes yesterday.\nI can send them later.", "Do you want a summary?\nI can send one later.","I said \"a: b\" and \"c: d\" and \"e: f\" and \"g: h\" and \"i: j\" ok\nhi"):
         assert wrap(chat) == chat
     import time
 
