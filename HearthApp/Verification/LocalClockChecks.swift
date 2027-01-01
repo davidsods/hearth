@@ -187,14 +187,22 @@ import Foundation
             "Summarize this note and keep the label\t'Time: as written':",
             "Summarize this note and keep label='Time: as written':",
             "Summarize this note and keep the label ' Time: as written':",
+            "Summarize this note and keep the label \"Time: in TextEdit\":",
+            "Summarize this note in three bullets:", "Summarize this note in a formal tone:",
+            "Summarize this note and keep the label \"Say \\\"Time: x\\\"\":",
         ] {
-            _ = try await send([.init(role: "user", content: "\(request)\n\(body)")])
-            let row = rows()[1]["content"]!
-            let marker = "\n\nContent from pasted-note:\n\n"
-            let head = row.components(separatedBy: marker)[0]
-            let lines = row.components(separatedBy: "\n")
-            let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
-            precondition(head == request && lines[start + 1] == body && lines.count == start + 3, request)
+            // Live turn, then the same turn replayed as history: both must carry the identical wrapper.
+            let turn = FirstLocalChatMessage(role: "user", content: "\(request)\n\(body)")
+            for history in [[turn], [turn, .init(role: "assistant", content: "Done."), .init(role: "user", content: "ok")]] {
+                _ = try await send(history)
+                precondition(bodies.last!["tools"] == nil, request)
+                let row = rows()[1]["content"]!
+                let marker = "\n\nContent from pasted-note:\n\n"
+                let head = row.components(separatedBy: marker)[0]
+                let lines = row.components(separatedBy: "\n")
+                let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
+                precondition(head == request && lines[start + 1] == body && lines.count == start + 3, request)
+            }
         }
         // A "://" right after the colon is note text, not a URL, so the request still ends at the colon.
         let slashes = FirstLocalChatMessage(role: "user", content: "Summarize this note:// Team picnic is Saturday at noon.\nBring chairs.")
@@ -209,6 +217,8 @@ import Foundation
             "Can you summarize the notes for me in this app?\nI’m comparing it with TextEdit.",
             "Can you summarize the notes for me in TextEdit?\nI’m comparing the apps.",
             "Do you want a summary?\nI can send one later.",
+            "Can you summarize the notes, or is that feature unavailable?\nI’m comparing the apps.",
+            "Can you summarize the notes for me, in TextEdit?\nI’m comparing the apps.",
             String(repeating: "\"a\" ", count: 90) + "\nhello",
             "Can you " + String(repeating: "\"a:b\" ", count: 40) + "\nhello",
         ]

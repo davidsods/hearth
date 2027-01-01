@@ -345,6 +345,11 @@ def test_hea675_boundary_detection_and_exact_note():
     )
     for chat in ("Can you summarize the notes for me in TextEdit?\nI’m comparing the apps.", "Can you summarize this for me in TextEdit?\nI’m comparing the apps.", "Can you summarize notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize the notes in this app?\nI’m comparing it with TextEdit.", "Can you summarize notes in the app?\nI’m comparing it with TextEdit.", "Summarized my notes yesterday.\nI can send them later.", "Do you want a summary?\nI can send one later.","I said \"a: b\" and \"c: d\" and \"e: f\" and \"g: h\" and \"i: j\" ok\nhi"):
         assert wrap(chat) == chat
+    label_place = 'Summarize this note and keep the label "Time: in TextEdit":'
+    assert wrap(f"{label_place}\n{note}", nonce="n") == f"{label_place}{start}{note}{block}"
+    assert wrap(f"{label_place}{note}", nonce="n") == f"{label_place}{start}{note}{block}"
+    two_part = "Can you summarize the notes, or is that feature unavailable?\nI’m comparing the apps."
+    assert wrap(two_part) == two_part
     import time
 
     began = time.monotonic()
