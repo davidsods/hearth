@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -19,6 +20,12 @@ from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_
 _YAML = Path(__file__).resolve().parents[2] / "evals/features/hea257-spending-totals.yaml"
 _CASES = yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"]
 _BY_NAME = {c["name"]: c for c in _CASES}
+
+
+@pytest.fixture(autouse=True)
+def _fixture_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The synthetic receipts include December dates and expect November as last month.
+    monkeypatch.setattr(st, "_today_utc", lambda: date(2026, 12, 15))
 
 
 @pytest.fixture(autouse=True)

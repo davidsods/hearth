@@ -5,12 +5,14 @@ import os
 import subprocess
 import sys
 
+import pytest
 import yaml
 
 from test_hea506_mac_workspace import ROOT, requires_swift, workspace_host
 
 
 @requires_swift
+@pytest.mark.timeout(225)  # Allow a cold Swift workspace build.
 def test_model_loading_status_tracks_the_sending_chat_and_preserves_failed_drafts(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features/hea779-mac-model-loading-status.yaml"
