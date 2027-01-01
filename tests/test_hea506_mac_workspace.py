@@ -1145,7 +1145,8 @@ struct AppLockSettingsCheck {
         }
         let fixture = try JSONDecoder().decode(HistoryFixture.self, from: Data(contentsOf: fixtureURL))
         let defaults = UserDefaults.standard
-        defaults.register(defaults: [AppLock.flag: false, AppLock.preference: true])
+        defaults.register(defaults: [AppLock.preference: true])
+        defaults.set(false, forKey: AppLock.flag)
         let visible: Set<String> = ["Chat sidebar", "Find in Chats", "New Chat", "Connections",
                                     "Hearth, " + fixture.replyPrefix + fixture.messages.last!]
         let flagOff = panel(MacWorkspace(store: makeStore(support), authenticate: {
@@ -1155,7 +1156,7 @@ struct AppLockSettingsCheck {
         precondition(!flagOffLabels.contains("Unlock"))
         flagOff.orderOut(nil)
 
-        defaults.register(defaults: [AppLock.flag: true])
+        defaults.set(true, forKey: AppLock.flag)
         let store = makeStore(support)
         var outcomes: [AppLock.Outcome] = [.failed, .cancelled, .unavailable, .unlocked]
         let locked = panel(MacWorkspace(store: store, authenticate: { outcomes.removeFirst() }))
@@ -1209,12 +1210,14 @@ struct AppLockSettingsCheck {
         defer { settings.orderOut(nil) }
 
         if phase == "flag-off" {
-            let visible = await waitFor(["Hearth settings"], in: settings)
-            precondition(!visible.contains(toggle))
+            let visible = await waitFor(["Hearth settings", "Uninstall options…"], in: settings)
+            precondition(!visible.contains(toggle), "Touch ID switch visible with its flag off")
+            precondition(!visible.contains("Passwords…"), "Passwords visible with its flag off")
             return
         }
         let startsEnabled = phase == "disable"
-        _ = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        let visible = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        precondition(!visible.contains("Passwords…"), "Passwords visible with its flag unset")
         precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
 
         let store = makeStore(support)
@@ -1379,12 +1382,18 @@ def test_hea825_activity_unavailable_reason(workspace_host, tmp_path):
 @pytest.mark.timeout(325)
 def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(app_lock_driver, tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
+    run_app_lock_settings_journey(app_lock_driver, tmp_path, case, explicit_enable=True)
+
+
+def run_app_lock_settings_journey(app_lock_driver, tmp_path, case, *, explicit_enable):
     prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
     history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
     support = tmp_path / "profile"
     support.mkdir()
     (support / "local-chat-v3.json").write_text(json.dumps(history))
     executable = copy_app_lock_driver(app_lock_driver, tmp_path)
+    lock_flag = "-" + case["metadata"]["flag"]
+    enabled_flags = [lock_flag, "YES"] if explicit_enable else []
     for phase in ("flag-off", "enable", "disable", "disabled"):
-        flags = [] if phase == "flag-off" else ["-" + case["metadata"]["flag"], "YES"]
-        run_app_lock_driver(executable, tmp_path, phase, support, reply, *flags)
+        phase_flags = [lock_flag, "NO", "-hearth.passwordStore.settings.enabled", "NO"] if phase == "flag-off" else enabled_flags
+        run_app_lock_driver(executable, tmp_path, phase, support, reply, *phase_flags)

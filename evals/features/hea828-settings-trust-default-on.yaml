@@ -1,0 +1,17 @@
+# The native Settings check loads this synthetic chat across fresh launches.
+name: hea828-settings-trust-default-on
+cases:
+  - name: hea828-settings-visibility-and-opt-in-lock
+    inputs:
+      prompt: "What color is a ripe lemon?"
+    metadata:
+      source: HEA-828
+      flag: hearth.macWorkspace.appLock.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "A ripe lemon is usually yellow."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "A ripe lemon is usually yellow."
