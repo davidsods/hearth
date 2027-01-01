@@ -1,0 +1,19 @@
+# HEA-769: a chosen local folder receives a private export. The archive assertions run without a model.
+name: hea769-mac-export-data
+cases:
+  - name: hea769-export-to-chosen-folder
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-769
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      data_export:
+        chosen_folder:
+          note: "The fixture ferry leaves at 7:15"
+          password: "fixture-router-password-value"
+        notes: ["The fixture ferry leaves at 7:15", "Bot token: {HEARTH_TELEGRAM_BOT_TOKEN}"]
+        preferences: {router_password: "fixture-router-password-value"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}

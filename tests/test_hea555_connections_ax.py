@@ -12,13 +12,14 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.timeout(240)
-@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
-def test_hea555_connections_ax(tmp_path):
-    case = yaml.safe_load((ROOT / "evals/features/hea555-mac-connections-ax.yaml").read_text())["cases"][0]
-    recovery = yaml.safe_load((ROOT / "evals/features/hea567-connections-fallback.yaml").read_text())["cases"][0]
-    connect = yaml.safe_load((ROOT / "evals/features/hea604-connections-connect-action.yaml").read_text())["cases"][0]
-    retry = yaml.safe_load((ROOT / "evals/features/hea698-connections-retry-and-scopes.yaml").read_text())["cases"][0]
+pytestmark = pytest.mark.skipif(
+    sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required"
+)
+
+
+@pytest.fixture(scope="module")
+def connections_binary(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("connections-ax-build")
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
@@ -31,6 +32,16 @@ def test_hea555_connections_ax(tmp_path):
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name != "HearthApp.swift"),
     ], check=True, timeout=180)
+    return binary
+
+
+@pytest.mark.timeout(420)
+def test_hea555_connections_ax(tmp_path, connections_binary):
+    binary = connections_binary
+    case = yaml.safe_load((ROOT / "evals/features/hea555-mac-connections-ax.yaml").read_text())["cases"][0]
+    recovery = yaml.safe_load((ROOT / "evals/features/hea567-connections-fallback.yaml").read_text())["cases"][0]
+    connect = yaml.safe_load((ROOT / "evals/features/hea604-connections-connect-action.yaml").read_text())["cases"][0]
+    retry = yaml.safe_load((ROOT / "evals/features/hea698-connections-retry-and-scopes.yaml").read_text())["cases"][0]
     # HEA-604: native buttons join the Tab order only when keyboard navigation is on. Report it on for the
     # connect check's own process by answering AppleKeyboardUIMode reads inside that process. Nothing is written
     # to any preferences domain, so the user's keyboard settings are untouched.
@@ -79,3 +90,61 @@ INTERPOSE(nav_integer, CFPreferencesGetAppIntegerValue)
                 "title": fixture["inputs"]["prompt"], key: fixture["metadata"][key],
                 "reply": fixture["metadata"]["mock_reply"],
             }), text=True, check=True, timeout=60 if key == "connect" else 25, env=env)
+
+
+@pytest.mark.timeout(240)
+def test_hea715_files_connect_and_disconnect(tmp_path, connections_binary):
+    case = yaml.safe_load((ROOT / "evals/features/hea715-connections-whole-service-buttons.yaml").read_text())["cases"][0]
+    metadata = case["metadata"]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": metadata["mock_reply"],
+        "files": metadata["files"],
+    }), text=True, check=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+
+
+@pytest.mark.timeout(240)
+def test_hea796_calendar_and_email_connect_and_disconnect(tmp_path, connections_binary):
+    dataset = ROOT / "evals/features/hea796-connections-calendar-email-rows.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": metadata["mock_reply"],
+        "calendarEmail": metadata["calendarEmail"],
+    }), text=True, check=True, timeout=40, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+
+
+@pytest.mark.timeout(240)
+def test_hea787_connections_engine_recovery(tmp_path, connections_binary):
+    case = yaml.safe_load((ROOT / "evals/features/hea787-connections-engine-retry.yaml").read_text())["cases"][0]
+    metadata = case["metadata"]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": metadata["mock_reply"],
+        "engineRecovery": metadata["engineRecovery"],
+    }), text=True, check=True, timeout=30, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+
+
+@pytest.mark.timeout(240)
+def test_hea797_fresh_connections_and_independent_rollback(tmp_path, connections_binary):
+    dataset = ROOT / "evals/features/hea797-connections-rows-default-on.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": metadata["mock_reply"],
+        "defaultRows": metadata["defaultRows"],
+    }), text=True, check=True, timeout=40, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })

@@ -25,6 +25,7 @@ class BrokenMac:
 
 @pytest.fixture
 def setup(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
     monkeypatch.setenv("HEARTH_USER_TIMEZONE", str(TZ))
 

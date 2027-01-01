@@ -1,0 +1,18 @@
+# The mock reply supplies synthetic local data for the native Settings check.
+name: hea770-mac-delete-all-data
+cases:
+  - name: hea770-only-confirmed-and-authenticated-reset-reaches-handler
+    inputs:
+      prompt: "What color are ripe plums?"
+    metadata:
+      source: HEA-770
+      flag: hearth.deleteAllData.settings.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ripe plums can be purple."
+      invalid_confirmations: ["delete", " DELETE", "DELETE "]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ripe plums can be purple."

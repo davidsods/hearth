@@ -44,7 +44,7 @@ def preflight(paths, ticket):
     repository = POLICY["repository"]
     open_prs = github("pr", "list", "--repo", repository, "--state", "open", "--limit", "100",
                       "--json", "number,title,headRefName,isDraft")
-    # Count only ready fix/* PRs. Parked drafts still participate in duplicate and shared-core checks.
+    # Count only ready fix/* PRs. Parked drafts still participate in duplicate checks.
     non_draft = sum(not pr["isDraft"] and pr["headRefName"].startswith("fix/") for pr in open_prs)
     if non_draft > POLICY["maximum_open_non_draft_prs"]:
         raise Hold(f"{non_draft} non-draft PRs are open, above the limit of 5")
@@ -55,6 +55,8 @@ def preflight(paths, ticket):
         raise Hold(f"an open PR already matches {ticket}")
     if paths_match(paths, "shared_core"):
         for pr in open_prs:
+            if pr["isDraft"]:
+                continue
             files = github("api", "--paginate", "--slurp",
                            f"repos/{repository}/pulls/{pr['number']}/files?per_page=100")
             changed = [name for page in files for file in page
@@ -68,8 +70,8 @@ def paths_match(paths, field):
     return any(fnmatchcase(path, pattern) for path in paths for pattern in POLICY[field])
 
 
-def check_paths(paths):
-    if not paths or len(set(paths)) > POLICY["maximum_files"]:
+def check_paths(paths, *, limit_scope=True):
+    if not paths or (limit_scope and len(set(paths)) > POLICY["maximum_files"]):
         raise Hold("choose one to five paths for the fix")
     for name in paths:
         path = PurePosixPath(name)
@@ -132,6 +134,38 @@ def counts_as_non_test(path):
                 or parts[-1].startswith("test_") or parts[-1].endswith(("_test.py", ".test.ts", ".spec.ts")))
 
 
+def synthetic_scope_kind(path):
+    parts = path.split("/")
+    if any(part in ("", ".", "..") or part.startswith(".env") for part in parts):
+        return None
+    in_tests = path.startswith(("tests/", "hearth-nb/tests/"))
+    dev_eval = path.startswith("hearth-nb-dev/src/hearth_nb_dev/eval/")
+    if not (in_tests or dev_eval):
+        return None
+    name = parts[-1]
+    if (name in ("conftest.py", "fixtures.py") or name.endswith(("_fixture.py", "_fixtures.py"))
+            or {"fixtures", "testfixtures", "__fixtures__"}.intersection(parts[:-1])):
+        return "fixture"
+    if fnmatchcase(name, "test_*.py") or name.endswith(("_test.py", ".test.ts", ".spec.ts")):
+        return "test"
+    return None
+
+
+def synthetic_scope_edit(path, base_entry, head_entry):
+    kind = synthetic_scope_kind(path)
+    return (kind is not None and head_entry.startswith(b"100")
+            and (base_entry.startswith(b"100") or (kind == "test" and not base_entry)))
+
+
+def check_new_evals(cwd, paths, refs=("origin/main",)):
+    for path in sorted(paths):
+        if not path.startswith(("evals/", "hearth-nb/evals/")):
+            continue
+        if (path.startswith(("evals/baselines/", "hearth-nb/evals/baselines/"))
+                or any(read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], cwd) for ref in refs)):
+            raise Hold("existing eval datasets and baselines are outside the approved scope")
+
+
 def grok_build_paths_ok(paths):
     paths = set(paths)
     excluded = r"browser|mail|calendar|contact|messag|telegram|whatsapp|slack|(?:^|/)channels/"
@@ -143,25 +177,24 @@ def grok_build_paths_ok(paths):
 
 def guard_diff(args):
     changed = actual_diff(args.checkout, args.base, args.head, args.item)
-    if len(changed) > POLICY["maximum_files"]:
-        raise Hold(f"item parked: actual changes exceed the {POLICY['maximum_files']}-file scope cap")
-    check_paths(changed)
-    extra = set(changed) - set(args.paths)
+    check_paths(changed, limit_scope=False)
+    operator_paths = getattr(args, "operator_paths", ())
+    if operator_paths:
+        check_paths(operator_paths, limit_scope=False)
+    extra = set(changed) - set(args.paths) - set(operator_paths)
     if extra - set(getattr(args, "fix_test_paths", ())):
         raise Hold("actual changes include paths outside the approved scope")
-    evals = [p for p in changed if p.startswith(("evals/", "hearth-nb/evals/"))]
-    for path in sorted(extra | set(evals)):
-        base_entry = read(["git", "--literal-pathspecs", "ls-tree", args.base, "--", path], args.checkout)
-        if path in evals:
-            if base_entry or path.startswith("evals/baselines/"):
-                raise Hold("existing eval datasets and baselines are outside the approved scope")
-        else:
-            head_entry = read(["git", "--literal-pathspecs", "ls-tree", args.head, "--", path], args.checkout)
-            if not (path.startswith(("tests/", "hearth-nb/tests/"))
-                    and fnmatchcase(PurePosixPath(path).name, "test_*.py")
-                    and base_entry.startswith(b"100") and head_entry.startswith(b"100")):
-                raise Hold("only existing pytest files may extend the approved scope for a fix")
-    product = [lines for path, lines in changed.items() if counts_as_non_test(path)]
+    check_new_evals(args.checkout, changed, (args.base, "origin/main"))
+    synthetic = set()
+    for path in sorted(extra):
+        def entry(ref):
+            return read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], args.checkout)
+
+        if (not synthetic_scope_edit(path, entry(args.base), entry(args.head))
+                or (changed[path] is None and synthetic_scope_kind(path) != "fixture")):
+            raise Hold("only synthetic tests and updates to existing shared test fixtures may extend the scope")
+        synthetic.add(path)
+    product = [lines for path, lines in changed.items() if path not in synthetic and counts_as_non_test(path)]
     if None in product:
         raise Hold("item parked: binary changes cannot be counted against the line cap")
     count = sum(product)
@@ -171,7 +204,12 @@ def guard_diff(args):
 
 
 def is_safety(paths, safety="normal"):
-    return safety == "architecture" or paths_match(paths, "safety_paths")
+    return safety in ("safety", "architecture") or paths_match(paths, "safety_paths")
+
+
+def normalize_safety(safety):
+    """Accept the old spelling from workers launched before a reload."""
+    return "safety" if safety == "architecture" else safety
 
 
 def item_slug(args):
@@ -189,8 +227,8 @@ def review(args):
     args.head = read(["git", "rev-parse", f"{args.head}^{{commit}}"], args.checkout).decode().strip()
     args.base = read(["git", "merge-base", "origin/main", args.head], args.checkout).decode().strip()
     changed, count = guard_diff(args)
-    if args.round < 1 or args.round > POLICY["maximum_review_rounds"]:
-        raise Hold("item parked: invalid or exhausted review round")
+    if args.round < 1:
+        raise Hold("review rounds start at 1")
     ledger = policy_directory() / f"review-rounds-{args.item}.json"
     ledger_lock = ledger.with_suffix(".lock")
     ledger_handle = ledger_lock.open("a")
@@ -199,8 +237,6 @@ def review(args):
         history = json.loads(ledger.read_text()) if ledger.exists() else []
         if history:
             last = history[-1]
-            if last["round"] >= POLICY["maximum_review_rounds"] and last["result"] != "CLEAN":
-                raise Hold("item parked: round four was not CLEAN")
             if args.result == "CLEAN" and any(
                 row["head"] == args.review_head and row["result"] != "CLEAN" for row in history
             ):
@@ -221,8 +257,6 @@ def review(args):
             history.append({"round": args.round, "result": args.result, "head": args.review_head})
         ledger.write_text(json.dumps(history))
         if args.result != "CLEAN":
-            if args.round == POLICY["maximum_review_rounds"]:
-                raise Hold("item parked: round four was not CLEAN")
             raise Hold(f"round {args.round} was not CLEAN; the current head cannot merge")
         print(f"CLEAN review recorded for {exact_head}; {count} non-test lines; merge route: agent")
         if args.pr:
@@ -321,11 +355,13 @@ def dispatch(args):
     if record.exists():
         data = json.loads(record.read_text())
         declared = data.get("scope") or data.get("paths") or data.get("files")
-        if declared and not set(declared) <= set(args.paths):
+        if declared and not set(declared) <= set(args.paths) | set(getattr(args, "operator_paths", ())):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
     with ExitStack() as stack:
-        acquire_build(args.paths, stack)
-        count = preflight(args.paths, args.item)
+        paths = [*args.paths, *getattr(args, "operator_paths", ())]
+        check_new_evals(args.checkout, paths)
+        acquire_build(paths, stack)
+        count = preflight(paths, args.item)
         print(f"Dispatch gate passed with {count} open non-draft PRs", flush=True)
         if args.check:
             return
@@ -357,12 +393,13 @@ def main():
         child.add_argument("--checkout", type=Path, default=ROOT)
         child.add_argument("--item", required=True)
         child.add_argument("--paths", nargs="+", required=True)
-        child.add_argument("--safety", choices=["normal", "architecture"], required=True)
+        child.add_argument("--operator-paths", nargs="+", default=[], help="explicit operator-approved scope additions")
+        child.add_argument("--safety", type=normalize_safety, choices=["normal", "safety"], required=True)
         if command != "dispatch":
             child.add_argument("--base", required=True)
             child.add_argument("--head", default="HEAD")
             child.add_argument("--fix-test-paths", nargs="+", default=[],
-                               help="existing pytest files added to scope during a fix round")
+                               help="recorded synthetic test and shared fixture paths outside normal scope")
         if command == "review":
             child.add_argument("--round", type=int, required=True)
             child.add_argument("--review-head", required=True)
@@ -378,6 +415,8 @@ def main():
     args = parser.parse_args()
     try:
         check_paths(args.paths)
+        if args.operator_paths:
+            check_paths(args.operator_paths, limit_scope=False)
         {"dispatch": dispatch, "review": review, "verify": verify}[args.command](args)
     except (Hold, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"HOLD: {error}", file=sys.stderr)

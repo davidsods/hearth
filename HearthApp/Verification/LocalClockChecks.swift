@@ -51,17 +51,25 @@ import Foundation
             }
         }
 
-        defaults.set(true, forKey: OllamaService.macLocalClockFlag)
+        // Unset preference: still no clock sample while the runtime is unverified.
+        defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         try await capture()
         precondition(samples == 0 && prompts.isEmpty)
-        defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
+        // Explicit false: exact previous prompt, clock never sampled.
+        defaults.set(false, forKey: OllamaService.macLocalClockFlag)
         verified = true
         try await capture()
         precondition(samples == 0 && prompts.count == 1)
         precondition(prompts[0]
-            == "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action.")
+            == "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action. As a private assistant running on the user's Mac, lead with Mac apps and other on-Mac options such as TextEdit, Numbers, Reminders, and Calendar before cloud services, and say what you can explain or draft in chat when you cannot take an action.",
+            "The clock-off request must use the full base prompt.")
+        // An existing opt-out stored as a string still means off.
+        defaults.set("false", forKey: OllamaService.macLocalClockFlag)
+        try await capture()
+        precondition(samples == 0 && prompts.count == 2)
+        // Unset preference now defaults on.
         messages = [user]
-        defaults.set(true, forKey: OllamaService.macLocalClockFlag)
+        defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         try await capture()
         messages.append(user)
         now.addTimeInterval(1)
@@ -72,14 +80,21 @@ import Foundation
         messages.append(user)
         zone = TimeZone(identifier: "Etc/UTC")!
         try await capture()
-        precondition(samples == 4 && prompts.count == 5)
-        precondition(prompts[1].contains("Wednesday, 2025-12-31 23:59:59 -04:00 (America/Halifax)"))
-        precondition(prompts[2].contains("Thursday, 2026-01-01 00:00:00 -04:00 (America/Halifax)"))
-        precondition(prompts[3].contains("Thursday, 2026-01-01 09:45:00 +05:45 (Asia/Kathmandu)"))
-        precondition(prompts[4].contains("Thursday, 2026-01-01 04:00:00 +00:00 (Etc/UTC)"))
-        for prompt in prompts.dropFirst() {
+        precondition(samples == 4 && prompts.count == 6)
+        precondition(prompts[2].contains("Wednesday, 2025-12-31 23:59:59 -04:00 (America/Halifax)"))
+        precondition(prompts[3].contains("Thursday, 2026-01-01 00:00:00 -04:00 (America/Halifax)"))
+        precondition(prompts[4].contains("Thursday, 2026-01-01 09:45:00 +05:45 (Asia/Kathmandu)"))
+        precondition(prompts[5].contains("Thursday, 2026-01-01 04:00:00 +00:00 (Etc/UTC)"))
+        for prompt in prompts.dropFirst(2) {
             precondition(prompt.contains("no tools") && prompt.contains("cannot check live conditions"))
             precondition(!prompt.contains(fixture.reply))
         }
+        // Explicit true (existing opt-in) still samples the clock and includes it.
+        messages.append(user)
+        defaults.set(true, forKey: OllamaService.macLocalClockFlag)
+        try await capture()
+        precondition(samples == 5 && prompts.count == 7)
+        precondition(prompts[6].contains("Thursday, 2026-01-01 04:00:00 +00:00 (Etc/UTC)"))
+        precondition(prompts[6].contains("no tools") && prompts[6].contains("cannot check live conditions"))
     }
 }

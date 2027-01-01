@@ -1,0 +1,16 @@
+# The native Settings test uses this synthetic history and checks the rendered windows.
+name: hea802-settings-salt-cobalt
+cases:
+  - name: hea802-light-settings-and-workspace-in-dark-appearance
+    inputs:
+      prompt: "What color is cobalt?"
+    metadata:
+      source: HEA-802
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Cobalt is a vivid blue."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Cobalt is a vivid blue."

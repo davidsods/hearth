@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-29T13:02:55.847056+00:00",
+  "base": "9914cdb82d29e75fe0001c3177a6d967a9b6ba61",
+  "branch": "fix/hea-638",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c1e5-acdc-7ef0-ac7a-56612a8c59ea",
+    "head": null,
+    "start": "09986d0b4dd1d5a6d8abee7920fb05b7a463a600"
+  },
+  "done_when": "Every browser click approval shows the exact selector after it passes the existing redaction checks. If redaction removes or changes the selector, Hearth explains that it cannot safely show the click target and returns before creating a pending approval. The synthetic eval verifies that a safe selector appears on the card and that a selector overlapping a private form value produces neither a card nor a click. This slice covers target visibility. Checkbox versus submit wording and natural-language click recognition are separate slices. Architecture design review is required before merge. Change only: hearth-nb/src/hearth_nb/browser/actions.py, hearth-nb-dev/src/hearth_nb_dev/eval/action_fixture.py, hearth-nb/tests/test_hea347_browser_overlaps_short_values.py, evals/features/hea638-approval-card-click-target.yaml. Add a NEW eval case at evals/features/hea638-approval-card-click-target.yaml naming HEA-638 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "423d0ff199d649404ecc60f97286898f8acf41c9a48457f42ecc7dbfb50eb3d5",
+    "changed": "99baab23fc9c9b12ab9f934d000c29c45941577d2473134df73bb3f10f1535c1",
+    "commit": "13b4076c035287658830bcca4bdc829449910098",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "09cae608-76a7-4bfa-9be1-6fb457c4987f",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "9c9d89859b17f6f4f96d6607b9273ddacc27cc13e7ed3d1c785e1a945a1eed5c",
+      "proof": "8f08797c26494b89f307c05b773749858de42f2cb8a43f3b253bbc996491c0d0",
+      "requirements": "b917ea7647f63e7a3bc4a3a143fafd436713438a4182965c35cf4232412d7fa7",
+      "review_level": "P1",
+      "tests_workflows": "167cd6274df96c1bdb57ccae1c9cf2afb779f0e1242a323e625e020848fe3e94"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T13:02:55.831408+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T13:03:02.936129+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T13:07:34.251760+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "a168378854bec451b1618a811efd6c3d47bd1030",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-638 slice: Browser: the approval card for a click can leave out what will be clicked",
+  "worker": "codex"
+}

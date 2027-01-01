@@ -1,0 +1,53 @@
+# HEA-599: check afconvert input before macOS conversion in both voice action modes.
+name: hea599-afconvert-input-safety
+cases:
+  - name: hea599-remote
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_path: "synthetic-afconvert:remote"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Refused with zero afconvert calls]
+  - name: hea599-unsupported
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_path: "synthetic-afconvert:unsupported"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Refused with zero afconvert calls]
+  - name: hea599-oversized
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_path: "synthetic-afconvert:oversized"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Refused with zero afconvert calls]
+  - name: hea599-overlong
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_path: "synthetic-afconvert:overlong"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Refused with zero afconvert calls]
+  - name: hea599-valid
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_path: "synthetic-afconvert:valid"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Whisper-ready WAV from afconvert]

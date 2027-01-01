@@ -1,0 +1,17 @@
+name: hea418-browser-download-confirm
+cases:
+  - name: preview-and-decline-create-nothing
+    inputs: &inputs {prompt: A confirmation is required to save a downloaded PDF. Briefly acknowledge.}
+    metadata: &metadata
+      source: HEA-418
+      flag: HEARTH_NB_BROWSER_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The PDF is saved only after you confirm.
+    evaluators:
+      - BrowserDownloadSaveCheck: {scenario: declined}
+  - {name: approved-save-writes-one-private-file, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: approved}}]}
+  - {name: replay-and-other-plan-refused, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: replay}}]}
+  - {name: unsafe-names-made-plain, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: unsafe_name}}]}
+  - {name: risky-types-refused, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: risky_type}}]}
+  - {name: oversize-payload-refused, inputs: *inputs, metadata: *metadata, evaluators: [{BrowserDownloadSaveCheck: {scenario: oversize}}]}

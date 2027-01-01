@@ -1,0 +1,17 @@
+# The mock turn supplies synthetic chat data for the native Settings and relock check.
+name: hea744-app-lock-setting
+cases:
+  - name: hea744-authenticated-setting-controls-launch-sleep-and-screen-lock
+    inputs:
+      prompt: "What color are ripe apricots?"
+    metadata:
+      source: HEA-744
+      flag: hearth.macWorkspace.appLock.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ripe apricots are usually orange."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ripe apricots are usually orange."

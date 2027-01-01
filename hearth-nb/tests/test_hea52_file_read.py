@@ -38,6 +38,7 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
     monkeypatch.setenv("HEARTH_DOCUMENT_MAX_BYTES", "4000")
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(allowed))
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda term, root: [])
     return allowed, outside

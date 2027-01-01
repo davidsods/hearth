@@ -138,6 +138,7 @@ def test_multiple_legacy_decisions_keep_their_own_dates(local_data, monkeypatch,
 
 
 def test_conflicting_indexed_decision_includes_its_modified_date(local_data, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv(file_index.FLAG, "1")
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
     _mail("December sign-off", "We chose blue cabinets for the kitchen remodel.")

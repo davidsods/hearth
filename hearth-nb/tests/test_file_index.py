@@ -8,6 +8,7 @@ from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 
 
 def test_file_index_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     calls = []
@@ -55,6 +56,7 @@ def test_file_index_lifecycle(tmp_path, monkeypatch):
 
 
 def test_index_sanitizes_extracted_text_and_retrieved_passages(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     monkeypatch.setenv(index.FLAG, "1")
     reset_hearth_db_cache_for_tests()
@@ -113,6 +115,7 @@ def test_index_sanitizes_extracted_text_and_retrieved_passages(tmp_path, monkeyp
 
 
 def test_injection_filename_is_sanitized_in_model_prompt(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     monkeypatch.setenv(index.FLAG, "1")
     reset_hearth_db_cache_for_tests()

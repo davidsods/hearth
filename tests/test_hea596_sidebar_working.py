@@ -20,11 +20,51 @@ def test_hea596_sidebar_working(tmp_path):
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
+    driver = tmp_path / "SidebarWorkingChecks.swift"
+    source = (app / "Verification" / driver.name).read_text()
+    # Run the existing journey with AppKit's in-process accessibility tree.
+    # This asks SwiftUI to build the same nodes without a system AX session.
+    inspector_start = source.index("    // Ask AX for this process only.")
+    inspector_end = source.index("    static func verify()", inspector_start)
+    source = source[:inspector_start] + '''    static func inspect(_ root: NSView) -> [String] {
+        var texts: [String] = []
+        func visit(_ node: NSObject) {
+            func attribute(_ name: String) -> Any? {
+                let selector = NSSelectorFromString(name)
+                guard node.responds(to: selector) else { return nil }
+                return node.perform(selector)?.takeUnretainedValue()
+            }
+            let role = attribute("accessibilityRole") as? String
+            let label = attribute("accessibilityLabel") as? String ?? ""
+            if role == "AXButton" { texts.append("button:" + label) }
+            if role == "AXStaticText" || role == "AXHeading" {
+                texts.append("text:" + (attribute("accessibilityValue") as? String ?? label))
+            }
+            for child in attribute("accessibilityChildren") as? [NSObject] ?? [] { visit(child) }
+        }
+        visit(root)
+        return texts
+    }
+
+''' + source[inspector_end:]
+    replacements = {
+        'app.setActivationPolicy(.accessory)': '''app.setActivationPolicy(.accessory)
+        app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))''',
+        "await Task.detached { inspect() }.value": "inspect(view)",
+        # Enable the card action and let ordinary text fall through to the held synthetic replies.
+        'MacChecks.Runtime(enabled: { false }, running: { fatalError("Service") }, run: { request in':
+            '''MacChecks.Runtime(enabled: { true }, running: { fatalError("Service") }, run: { request in
+                if request["action"] == "say" { return "" }''',
+    }
+    for original, replacement in replacements.items():
+        assert source.count(original) == 1
+        source = source.replace(original, replacement)
+    driver.write_text(source)
     binary = tmp_path / "sidebar-working"
     subprocess.run([
         "swiftc", "-swift-version", "5", "-whole-module-optimization",
         "-module-cache-path", str(tmp_path / "modules"), "-o", str(binary),
-        str(app / "Verification/SidebarWorkingChecks.swift"),
+        str(driver),
         str(app / "MapDirections/MapDirectionsContract.swift"),
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name != "HearthApp.swift"),

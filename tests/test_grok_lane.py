@@ -45,6 +45,7 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setattr(lane, "api", fake_api)
     policy = lane.POLICY
     monkeypatch.setitem(policy, "check_paths", lambda paths: None)
+    monkeypatch.setitem(policy, "check_new_evals", lambda checkout, paths: None)
     monkeypatch.setitem(policy, "preflight", lambda paths, ticket: None)
     monkeypatch.setitem(policy, "github", lambda *a: {"commit": {"sha": SHA}})
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
@@ -74,7 +75,10 @@ def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
     assert "Include HEA-123 in the PR title" in text
     assert "Never edit an existing eval dataset" in text
     assert "only at a new eval case path that is itself one of the allowed paths" in text
-    assert "Never create files outside the allowed paths" in text
+    assert "Use the listed paths for product changes" in text
+    assert "you may add or update synthetic tests" in text
+    assert "update existing shared test fixtures" in text
+    assert "Enable new non-safety features by default after their eval passes" in text
     assert "if none is listed" not in text
     assert "cases[].inputs" in text and "nb_mock_full_turn" in text
     assert "direct dependency must be MIT, Apache-2.0 or BSD" in text
@@ -249,7 +253,8 @@ def test_review_scope_uses_stored_done_when_and_paths(lane):
     assert "Approved paths: a.py, b.yaml, tests/test_app.py." in text
     assert "Approved done_when: Routing remains follow-up work." in text
     assert "Judge findings against this approved scope" in text
-    assert "Only a genuinely blocking correctness, security, or scope regression makes the verdict ISSUES" in text
+    assert "Scope violations, bugs in required behavior" in text
+    assert "regressions make the verdict FINDINGS" in text
     assert "Flag test edits that merely weaken coverage as blocking" in text
 
 
@@ -289,7 +294,7 @@ def test_grok_submit_refuses_shared_core(lane, monkeypatch, tmp_path):
     assert not sent
 
 
-def test_review_refreshes_legacy_clean_at_cap_with_checklist(lane, monkeypatch, tmp_path):
+def test_review_refreshes_legacy_clean_with_checklist(lane, monkeypatch, tmp_path):
     monkeypatch.setattr(lane, "ROOT", tmp_path)
     policy = lane.POLICY
     monkeypatch.setitem(policy, "read", lambda command, *args: b"" if command[1] != "merge-base" else SHA.encode())
@@ -328,3 +333,44 @@ def test_review_refreshes_legacy_clean_at_cap_with_checklist(lane, monkeypatch, 
     with ExitStack() as stack:
         lane.review_grok(args, [job], tmp_path, stack)
     assert merges == [SHA]
+
+
+def test_reviews_continue_and_require_a_new_head_after_findings(lane, monkeypatch, tmp_path):
+    monkeypatch.setattr(lane, "ROOT", tmp_path)
+    policy = lane.POLICY
+    pr = {"baseRefName": "main", "headRefName": "cursor/x", "headRefOid": SHA,
+          "isCrossRepository": False, "isDraft": False, "state": "OPEN", "files": [{"path": CASE}]}
+    monkeypatch.setitem(policy, "read", lambda command, *args: b"" if command[1] != "merge-base" else SHA.encode())
+    monkeypatch.setitem(policy, "github", lambda *args: pr)
+    monkeypatch.setitem(policy, "guard_diff", lambda args: ({CASE: 1}, 1))
+    text = ""
+
+    def codex_review(command, **kwargs):
+        assert "FOLLOW-UPS:" in command[-1]
+        assert "Earlier blocking finding" in command[-1]
+        Path(command[command.index("-o") + 1]).write_text(text)
+
+    monkeypatch.setattr(lane.subprocess, "run", codex_review)
+    reviews = [{"head": str(n) * 40, "round": n, "result": "ISSUES", "text": "Earlier blocking finding"}
+               for n in range(1, 5)]
+    job = {"ticket": "HEA-123", "pr": 10, "status": "FINISHED", "paths": [CASE],
+           "done_when": "Fixture passes.", "reviews": reviews}
+    args = argparse.Namespace(pr=10, checkout=tmp_path, merge=False)
+    with ExitStack() as stack, pytest.raises(lane.Hold, match="no exact-head verdict"):
+        lane.review_grok(args, [job], tmp_path, stack)
+    assert len(reviews) == 4
+    text = "Earlier blocking finding\nVERDICT: FINDINGS\n"
+    with ExitStack() as stack:
+        lane.review_grok(args, [job], tmp_path, stack)
+    assert reviews[-1]["round"] == 5
+    text = "VERDICT: CLEAN\n"
+    with ExitStack() as stack, pytest.raises(lane.Hold, match="FINDINGS verdict is recorded"):
+        lane.review_grok(args, [job], tmp_path, stack)
+    pr["headRefOid"] = "b" * 40
+    job["fix_builders"] = {pr["headRefOid"]: "codex"}
+    with ExitStack() as stack, pytest.raises(lane.Hold, match="requires an independent reviewer"):
+        lane.review_grok(args, [job], tmp_path, stack)
+    job["fix_builders"][pr["headRefOid"]] = "claude"
+    with ExitStack() as stack:
+        lane.review_grok(args, [job], tmp_path, stack)
+    assert reviews[-1]["round"] == 6 and reviews[-1]["result"] == "CLEAN"

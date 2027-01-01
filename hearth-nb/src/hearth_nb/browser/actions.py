@@ -11,7 +11,9 @@ from urllib.parse import urlsplit
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.content import browser_display_url
-from hearth_nb.browser.handoff import ACTION_LINK, SUBMIT, control_barrier, manual_handoff, navigation_barrier, page_barrier
+from hearth_nb.browser.handoff import (
+    ACTION_LINK, SUBMIT, control_barrier, handoff_url, manual_handoff, navigation_barrier, page_barrier,
+)
 from hearth_nb.browser.evidence import LINK_CLICK_MANY
 from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled
 from hearth_nb.scheduled_tasks.guard import scheduled_run_active
@@ -272,6 +274,13 @@ class _BrowserActionTool(Tool):
         page_state = getattr(session, "page", None)
         url = snapshot.url if snapshot else page_state.url if page_state else scope.last_page if scope else ""
         if gate is not None and nb_browser_actions_enabled() and (step := _action_barrier(self.kind, element, page_state)):
+            if step == SUBMIT and element and element.form:
+                destination = element.form.action_url
+                with suppress(ValueError):
+                    _page_host(destination)
+                    site = handoff_url(destination, origin_only=True)
+                    if site.startswith(("http://", "https://")) and (not scope or scope.mask_reply(site) == site):
+                        step += f" Submitting the form will send it to {site}."
             handoff = scope.stop if scope else manual_handoff
             return ToolResult.error(handoff(url, step, origin_only=self.kind == "fill"))
         attrs = dict(element.attrs) if element else {}
@@ -365,8 +374,13 @@ class _BrowserActionTool(Tool):
             page = snapshot.url
             action = form.action_url if form else element.navigation_url or page
             _page_host(page)
+            display_target = redact(target)
+            if self.kind == "click" and display_target != target:
+                return ToolResult.error(
+                    "TOOL_ERROR: I can't safely show the click target for approval. No click was made."
+                )
             metadata = {
-                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": redact(target),
+                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": display_target,
                 "page": redact_url(page), "form_action": redact_url(action) if form else None,
                 "method": redact(form.method) if form else None,
                 "fields": [(redact(name), len(raw)) for name, raw in fields],
@@ -375,7 +389,10 @@ class _BrowserActionTool(Tool):
             }
             summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
             destination = browser_display_url(action)
-            if form:
+            if self.kind == "click" and element.tag == "input" and attrs.get("type", "").lower() == "checkbox":
+                label = redact(element.label) or display_target
+                summary = f"Browser click on {metadata['page']} will tick or untick the {label} box."
+            elif form:
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
             # HEA-346: refuse if display would shorten the path (";" params, encoded "?"/"#").
             full_path = action.partition("#")[0].partition("?")[0]

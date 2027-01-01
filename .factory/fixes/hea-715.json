@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-31T03:09:45.489443+00:00",
+  "base": "bb1ecb0b7c5e4744efab3de15a21f4ac9d210ef2",
+  "branch": "fix/hea-715",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2ca13-6cf7-7d21-94b5-a0aa4d1ed208",
+    "head": null,
+    "start": "6dd0465dfa33fa53c5ab73f8246ec8a33d6fd94a"
+  },
+  "done_when": "With a default-off Files rollout switch enabled in the synthetic fixture and the HEA-714 scope service verified, the Files row shows Disconnected with Connect Files or Connected with Disconnect Files. Only Connect Files opens the macOS folder chooser. Reuse the existing folder allowlist and persist validated folder choices only after a successful selection. Disconnect clears the Files grant without deleting the local index or changing other services' choices. Permission denial explains how to allow access in System Settings and includes a link. Cancellation explains how to retry and preserves saved choices. Synthetic accessibility checks driven by the new case verify the default-off behavior, no passive chooser launch, successful connection and disconnect, denial, and cancellation. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/ConnectionsAXChecks.swift, tests/test_hea555_connections_ax.py, evals/features/hea715-connections-whole-service-buttons.yaml. Add a NEW eval case at evals/features/hea715-connections-whole-service-buttons.yaml naming HEA-715. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "9bd0d6b576fcea4b8e0d7cd23d234c3b2f69856960a68275d1eecb374d36bb18",
+    "changed": "4faeb7e8438c141f515ddfd0caf2d51a69ee8a96fef520e1aa86244393978c3a",
+    "commit": "d7a3e0943d825df2acf588af8ceb404aa70df605",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "474399c7-b36f-4786-8aee-e0c841ed8a0c",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "3a871d0538ac8bbda23d51fab7010d4b2826c2f6db09a0358db5808dd9229fa3",
+      "proof": "218ead4dff57fbee690d1dec94046a1ec2a33ac412e3500826f6abc135dd540c",
+      "requirements": "c8743850aabf4422ecef24584212f980b2d79b0ad6e5cac9d9b8c1269a9749c2",
+      "review_level": "P1",
+      "tests_workflows": "f4cdd8a45d3c9c275d9ac30d1bbdea1c13564f080b440d2e9425ab759e87c8dc"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-31T03:09:45.467615+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T03:09:58.855454+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T03:23:00.559062+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "1c912f6e6fa9b5baaeb13944d7208f7b9c882eb9",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-715 slice: Connections: whole-service Connect and Disconnect buttons for Calendar, Email, and Files by default",
+  "worker": "codex"
+}

@@ -25,6 +25,7 @@ _FAIR = {"wants": "calendar", "title": "Sample Seed Fair", "date_text": "Sunday,
 
 @pytest.fixture
 def local(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     for name, value in {
         "HOME": str(tmp_path), "HEARTH_DATA_DIR": str(tmp_path / "data"), "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:9",
         "HEARTH_EGRESS_EVAL_MODE": "1", "HEARTH_USER_TIMEZONE": "America/New_York",

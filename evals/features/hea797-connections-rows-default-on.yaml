@@ -1,0 +1,20 @@
+# The native Connections accessibility test drives this synthetic rollout journey.
+name: hea797-connections-rows-default-on
+cases:
+  - name: hea797-fresh-connections-and-independent-rollback
+    inputs:
+      prompt: "Synthetic chat for default Connections rows."
+    metadata:
+      source: HEA-797
+      nb_hermetic_router_intent: question_no_tools
+      defaultRows:
+        wholeServiceFlag: hearth.macWorkspace.connectFiles.enabled
+        personalSourcesFlag: hearth.macWorkspace.connectContactsAndNotes.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Ready."

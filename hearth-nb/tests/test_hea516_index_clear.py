@@ -23,7 +23,8 @@ def cli_database(tmp_path, monkeypatch):
     database = tmp_path / "index.db"
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(database))
-    monkeypatch.delenv("HEARTH_NB_CONNECTION_SCOPES", raising=False)
+    # Start from an explicit opt-out even though an unset flag now enables scopes.
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.delenv("HEARTH_NB_OS_EGRESS_ENFORCE", raising=False)
     monkeypatch.setattr(sys, "argv", ["hearth_nb", "index-clear"])
     return database

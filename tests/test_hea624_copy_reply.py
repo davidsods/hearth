@@ -19,11 +19,63 @@ def test_hea624_copy_reply(tmp_path):
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
+    driver = tmp_path / "CopyReplyChecks.swift"
+    source = (app / "Verification" / driver.name).read_text()
+    # Inspect the real SwiftUI accessibility elements without a system AX session.
+    inspector_start = source.index("    // Ask AX for this process only.")
+    inspector_end = source.index("    static func verify()", inspector_start)
+    source = source[:inspector_start] + '''    static func buttons(containing marker: String, in root: NSView) -> [NSObject] {
+        var matches: [NSObject] = []
+        func visit(_ node: NSObject) {
+            let labels = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"]
+            if attribute("accessibilityRole", of: node) as? String == "AXButton",
+               labels.contains(where: { (attribute($0, of: node) as? String)?.contains(marker) == true }) {
+                matches.append(node)
+            }
+            for child in attribute("accessibilityChildren", of: node) as? [NSObject] ?? [] { visit(child) }
+        }
+        visit(root)
+        return matches
+    }
+
+    static func attribute(_ name: String, of node: NSObject) -> Any? {
+        guard node.responds(to: NSSelectorFromString(name)) else { return nil }
+        return node.value(forKey: name)
+    }
+
+''' + source[inspector_end:]
+    press_start = source.index("            func press(")
+    press_end = source.index("            try await settle()\n            try await press(", press_start)
+    source = source[:press_start] + r'''            func press(_ label: String) async throws {
+                let matches = buttons(containing: label, in: view)
+                precondition(matches.count == 1, "Expected one \(label), found \(matches.count)")
+                let button = matches[0]
+                let frame = (attribute("accessibilityFrame", of: button) as! NSValue).rectValue
+                let point = panel.convertPoint(fromScreen: CGPoint(x: frame.midX, y: frame.midY))
+                precondition(view.bounds.contains(view.convert(point, from: nil)), "Offscreen button")
+                let action = NSSelectorFromString("accessibilityPerformPress")
+                precondition(button.responds(to: action))
+                _ = button.perform(action)
+                try await settle()
+            }
+''' + source[press_end:]
+    replacements = {
+        'app.setActivationPolicy(.accessory)': '''app.setActivationPolicy(.accessory)
+        app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))''',
+        'await Task.detached { frames(containing: "Copy failed", buttonsOnly: true) }.value':
+            'buttons(containing: "Copy failed", in: view)',
+        'await Task.detached { frames(containing: "Copy reply", buttonsOnly: true).count }.value':
+            'buttons(containing: "Copy reply", in: view).count',
+    }
+    for original, replacement in replacements.items():
+        assert source.count(original) == 1
+        source = source.replace(original, replacement)
+    driver.write_text(source)
     binary = tmp_path / "copy-reply"
     subprocess.run([
         "swiftc", "-swift-version", "5", "-whole-module-optimization",
         "-module-cache-path", str(tmp_path / "modules"), "-o", str(binary),
-        str(app / "Verification/CopyReplyChecks.swift"),
+        str(driver),
         str(app / "MapDirections/MapDirectionsContract.swift"),
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name != "HearthApp.swift"),

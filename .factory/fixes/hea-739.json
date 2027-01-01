@@ -1,0 +1,98 @@
+{
+  "accounting_since": "2026-12-29T23:36:52.196746+00:00",
+  "amendments": [
+    {
+      "at": "2026-12-31T02:10:18.845832+00:00",
+      "because": "Record the operator-approved scope for this build",
+      "done_when": "Contacts lookup, listing, and Me-card reads check the saved Contacts choice before opening the store. Apple Notes search and read check the saved Apple Notes choice before invoking osascript. Missing or invalid choices block the read with scopes on or off. Interactive lookups say \u201cConnect Contacts in Connections, then ask again\u201d or \u201cConnect Apple Notes in Connections, then ask again.\u201d Keep the existing source flags and macOS permission checks. Extend the existing connection-scope eval fixture to exercise the native read boundaries with synthetic spies and a temporary settings file. The new case proves that saving a choice permits the next read, removing it blocks the next read without a restart, disconnected reads never reach either native bridge, and the connected operations perform only reads. Use the fixture path in place of a new pytest file so the YAML case runs within the five-file cap. Remaining work is adding the Mac Connections controls that save and clear both choices, making them available with scopes off, and verifying that UI flow. Keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/connection_scopes.py, hearth-nb/src/hearth_nb/contacts/runtime.py, hearth-nb/src/hearth_nb/tools/apple_notes.py, hearth-nb-dev/src/hearth_nb_dev/eval/connection_scope_fixture.py, evals/features/hea739-connect-before-read-contacts-notes.yaml. Add a NEW eval case at evals/features/hea739-connect-before-read-contacts-notes.yaml naming HEA-739 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/."
+    }
+  ],
+  "base": "1e08e6e22fc639935dd722082004424caffcea9e",
+  "branch": "fix/hea-739",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c42a-41b0-7752-b0a4-928c1af6f9ea",
+    "head": null,
+    "start": "d052ca440d83dc28ec1845c8ed6488ccca289050"
+  },
+  "done_when": "Contacts lookup, listing, and Me-card reads check the saved Contacts choice before opening the store. Apple Notes search and read check the saved Apple Notes choice before invoking osascript. Missing or invalid choices block the read with scopes on or off. Interactive lookups say \u201cConnect Contacts in Connections, then ask again\u201d or \u201cConnect Apple Notes in Connections, then ask again.\u201d Keep the existing source flags and macOS permission checks. Extend the existing connection-scope eval fixture to exercise the native read boundaries with synthetic spies and a temporary settings file. The new case proves that saving a choice permits the next read, removing it blocks the next read without a restart, disconnected reads never reach either native bridge, and the connected operations perform only reads. Use the fixture path in place of a new pytest file so the YAML case runs within the five-file cap. Remaining work is adding the Mac Connections controls that save and clear both choices, making them available with scopes off, and verifying that UI flow. Keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/connection_scopes.py, hearth-nb/src/hearth_nb/contacts/runtime.py, hearth-nb/src/hearth_nb/tools/apple_notes.py, hearth-nb-dev/src/hearth_nb_dev/eval/connection_scope_fixture.py, evals/features/hea739-connect-before-read-contacts-notes.yaml. Add a NEW eval case at evals/features/hea739-connect-before-read-contacts-notes.yaml naming HEA-739. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Operator answer for this slice (within the safety and protected-path rules): Operator answer: Yes \u2014 you may add synthetic test or fixture files and update existing Apple Notes test files that do not change product behavior. Do not edit existing eval datasets or evals/baselines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "drop": {
+    "at": "2026-12-30T06:33:34.725663+00:00",
+    "because": "Parked on the Hearth work list",
+    "by": "davidsods <97199732+davidsods@users.noreply.github.com> 1798612414 -0400",
+    "restored_at": "2026-12-31T00:39:38.752403+00:00",
+    "status": "working"
+  },
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 1,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "1e0967854440effefc9910c9d96fca9993c3a8cf3d25b79aff842edeb8c5d86b",
+    "changed": "490e71aa6e88684dcaade5c38d3a5f6e2a286121db9bfd12f8c26623dc3f2243",
+    "commit": "e7f96aa3cbe47a13237540a7760662534db01309",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "8c2052e6-0be9-426b-a43b-ee7706a55c25",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "4b3507af87b82aaa0f7783576af4d059b52ca173573782467860b2d774eb6abb",
+      "proof": "5e44bf74add6cb40d044bb1d0224ebc59be0199da0ef6943a7e2746ecaced1d9",
+      "requirements": "92671492d2ecb72411a4486e6989d39cbeb564196bc23770e1c340eb7cd20aa3",
+      "review_level": "P1",
+      "tests_workflows": "f1ee2102c3d542d1cdb62ea09a87b4081a70b1e57a33ae32b25365dead316644"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 2,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T23:36:52.180237+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T23:37:10.000889+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T06:33:34.725826+00:00",
+      "step": "drop"
+    },
+    {
+      "at": "2026-12-31T00:39:38.753385+00:00",
+      "step": "restore"
+    },
+    {
+      "at": "2026-12-31T02:10:37.955093+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T02:13:06.282103+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "01f83ef390dfbb4fe267f5aa6bccc43e012ebf66",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_ids": [
+    "07fb07d294ff55d2bc9f1da6"
+  ],
+  "touch_tracking": true,
+  "touches": 1,
+  "why": "HEA-739 slice: Connect-before-read for Contacts and Apple Notes (HEA-709 follow-up)",
+  "worker": "codex"
+}

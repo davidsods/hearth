@@ -14,6 +14,60 @@ Minute budget and trigger table: [ci-minutes.md](./ci-minutes.md).
 
 Draft PRs skip jobs that gate on `draft == false`. **Pull requests** always run the required **CI** jobs (`Python tests (pytest)` and `install/uninstall scripts (bash -n, shellcheck)`), including docs-only changes. On **push to `main`**, docs-only commits may still skip workflows via `paths-ignore`; that does not apply to PRs.
 
+## Forge verification and ready PRs (Dec 31, 2026)
+
+### Dispatcher checks and shared-core merges
+
+- Every Forge pytest invocation passes a unique `--basetemp` under its worktree
+  or verification scratch directory. Forge cleans it up after the run, including
+  retries and main-baseline checks.
+- Forge reserves shared-core merge time only after local checks, an independent
+  CLEAN review of the exact head, and green CI. A failed rebase, conflict merge,
+  local check, review, CI check, or merge gate releases the reservation. A
+  continuous deferral of 30 minutes or a single deferral of at least 30 minutes
+  also releases it.
+- If a clean rebase passes the diff gate but fails the feature-case check or
+  focused pytest, Forge runs its normal local fix round on the rebased tree. A
+  passing fix is pushed with a lease pinned to the previous PR head and gets
+  fresh review and CI. A failed fix restores the pre-rebase checkpoint and
+  backs off.
+- When a Forge PR is behind current `origin/main` and every failed, cancelled,
+  or timed-out check is a pytest check, Forge runs the reported failing tests on
+  main. If every reported test passes there, Forge tries a rebase with the usual
+  local checks and sends the new head through review and CI. Other CI failures
+  continue through the local fix round.
+- The dispatcher and gate use `--safety safety` for safety tickets. The former
+  `--safety architecture` spelling is accepted for in-flight workers and
+  normalized to `safety`.
+- Post-merge verification and re-verification run on the current `origin/main`
+  commit once it contains the PR's merge commit. Proof records `verified_sha`
+  alongside `merge_sha`. The merge diff still determines ticket-specific
+  inputs, and the untouched-files main-baseline waiver still applies.
+
+### Verification isolation and ready slots
+
+- Forge runs focused post-merge pytest under the loopback-only Seatbelt profile.
+  Four tests can retry without the outer profile because macOS rejects nested
+  Seatbelt profiles. The HEA-672 browser install test stays under Seatbelt
+  because its online Python subprocess has no inner network sandbox. Allowlisted
+  retries use scratch homes, temp directories and caches, loopback-only proxies,
+  and a Python isolation guard.
+- Forge snapshots the real Playwright cache, Hearth application support, and
+  `Hearth*.app` under `/Applications` and `~/Applications` before and after each
+  allowlisted retry. Changes fail verification and appear in `proof.json`.
+  The only Hearth application-support exclusions are the heartbeat files
+  `logs/hearth-daemon.stderr.log`, `data/launchd-snapshot-history.json`, and `data/runtime-status.json`.
+- After retries, Forge can waive an exact failing node from an untouched test
+  file if it also fails on `origin/main` under the same verification sandbox.
+  If main already contains the ticket, the failure must also reproduce on
+  pre-merge main. Results are cached by SHA under a file lock. Proof records
+  each waiver, and a failed tripwire blocks all waivers.
+- Five ready Forge PRs and three concurrent local and Grok builds have separate
+  limits. After three completed review rounds without valid CLEAN at the current
+  head, a ready PR returns to draft and continues rebases, fixes, checks, and
+  reviews. Review rounds are unlimited. Forge promotes the oldest exact-head
+  CLEAN drafts into available ready slots so required CI and merge can proceed.
+
 ## CI (`ci.yml`) jobs
 
 ### `install/uninstall scripts (bash -n, shellcheck)`
