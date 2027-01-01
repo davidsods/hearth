@@ -7,6 +7,7 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import call, patch
 
 import pytest
 from hearth_nb.contacts.fixture_data import FIXTURE_CONTACTS
@@ -86,11 +87,15 @@ def test_no_match_is_honest() -> None:
 def test_permission_denied_message() -> None:
     from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
 
-    set_contacts_backend_for_tests(FakeContactsBackend(permission="denied"))
-    for _ in range(2):
-        body = run_find_contact("Sam Miller", ("phone",))
-        assert MSG_DENIED in body
-        assert "System Settings" in body
+    backend = FakeContactsBackend(permission="denied")
+    set_contacts_backend_for_tests(backend)
+    with patch.object(backend, "find_contacts", wraps=backend.find_contacts) as find_contacts:
+        for _ in range(2):
+            body = run_find_contact("Sam Miller", ("phone",))
+            assert MSG_DENIED in body
+            assert "System Settings" in body
+
+    assert find_contacts.call_args_list == [call("Sam Miller"), call("Sam Miller")]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Exercises the macOS Contacts bridge")
