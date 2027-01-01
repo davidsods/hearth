@@ -18,6 +18,12 @@ Draft PRs skip jobs that gate on `draft == false`. **Pull requests** always run 
 
 ### Dispatcher checks and shared-core merges
 
+- `forge fix start` and `forge fix amend` normalize `why`, `done`, and `because`
+  to one line. The worker brief retains the full multiline focused pytest
+  guidance. If `forge fix start` reports a usage or argument error, the
+  dispatcher sends one `forge-down` alert per dispatcher version and error
+  signature. Affected tickets stay eligible for dispatch after a five-minute
+  deferral.
 - Every Forge pytest invocation passes a unique `--basetemp` under its worktree
   or verification scratch directory. Forge cleans it up after the run, including
   retries and main-baseline checks.
