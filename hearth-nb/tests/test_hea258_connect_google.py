@@ -34,6 +34,7 @@ def _hermetic_keychain() -> None:
 
 
 def _env(meta: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
     for key, value in meta.items():
         if isinstance(key, str) and key.startswith("HEARTH_NB_"):

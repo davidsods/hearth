@@ -1,0 +1,30 @@
+# Recorded text checks fixture wiring only. Live acceptance uses the native
+# WorkspaceChecks mac-chat-context command without a recorded reply.
+name: hea800-mac-chat-context
+cases:
+  - name: hea800-spreadsheet-app
+    inputs:
+      prompt: "Which app should I use to make a simple spreadsheet for tracking book swaps?"
+    metadata:
+      source: HEA-800
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Use Numbers to make the spreadsheet on your Mac."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Use Numbers to make the spreadsheet on your Mac."
+  - name: hea800-weekday-website-check
+    inputs:
+      prompt: "Can you check whether a website has changed every weekday morning and let me know?"
+    metadata:
+      source: HEA-800
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Set a repeating weekday reminder in Reminders to open the site in Safari. I can draft the reminder and explain how to set it up in chat."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Set a repeating weekday reminder in Reminders to open the site in Safari. I can draft the reminder and explain how to set it up in chat."

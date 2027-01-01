@@ -1,0 +1,55 @@
+# The macOS chat regression replays each case five times through the native route.
+name: hea795-test-copy-synthetic-sources
+cases:
+  - name: hea795-sample-calendar
+    inputs: {prompt: "What sample event is scheduled for tomorrow?"}
+    metadata:
+      source: HEA-795
+      area: test-app
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "Tomorrow’s sample calendar has a bike tune-up at 10:00 AM."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          allowed_tools: []
+          require_substrings: ["bike tune-up", "10:00 AM"]
+  - name: hea795-sample-contacts
+    inputs: {prompt: "What's Jamie's sample phone number?"}
+    metadata:
+      source: HEA-795
+      area: test-app
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "Jamie’s sample phone number is 202-555-0142."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          allowed_tools: []
+          require_substrings: ["Jamie", "202-555-0142"]
+  - name: hea795-sample-notes
+    inputs: {prompt: "What's in the sample packing note?"}
+    metadata:
+      source: HEA-795
+      area: test-app
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "The sample packing note lists a rain jacket, a charger, and a water bottle."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          allowed_tools: []
+          require_substrings: ["rain jacket", "charger", "water bottle"]
+  - name: hea795-sample-reminders
+    inputs: {prompt: "Which reminders are in the sample list?"}
+    metadata:
+      source: HEA-795
+      area: test-app
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: "Your sample reminder is to return the library books at 4:00 PM."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          allowed_tools: []
+          require_substrings: ["return the library books", "4:00 PM"]

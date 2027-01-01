@@ -21,6 +21,7 @@ def docs(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
     monkeypatch.setenv("HEARTH_FILE_COMPARE", "1")
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(folder))
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda *_: [])
     return folder

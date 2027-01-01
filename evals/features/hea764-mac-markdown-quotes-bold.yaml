@@ -1,0 +1,24 @@
+# The macOS pytest checks the visible text, accessibility label, indents, and font traits.
+name: hea764-mac-markdown-quotes-bold
+cases:
+  - name: hea764-quoted-draft-and-bold
+    inputs: {prompt: "Show a quoted draft and a sample formula."}
+    metadata:
+      source: HEA-764
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &reply |-
+        > Please leave the sample draft at the front desk before you head home this evening
+        Use 2 ** 3 in prose, ** leading** and **trailing ** for emphasis, and `2 ** 3` in code.
+        ```
+        > 2 ** 3
+        ```
+      displayed_reply: |-
+        Please leave the sample draft at the front desk before you head home this evening
+        Use 2 ** 3 in prose, leading and trailing for emphasis, and 2 ** 3 in code.
+        > 2 ** 3
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *reply

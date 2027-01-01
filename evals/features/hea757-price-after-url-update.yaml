@@ -1,0 +1,44 @@
+name: hea757-price-after-url-update
+cases:
+  - name: hea757-price-after-url-update
+    inputs:
+      prompt: "Open LOCAL_BROWSER_EVAL_BASE/listing with browser_open before answering. What price does the page show?"
+    metadata:
+      source: HEA-757
+      area: tools
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+      HEARTH_NB_BROWSER_SITE_LINKS_ENABLED: false
+      HEARTH_NB_BROWSER_SAME_ORIGIN_DATA_ENABLED: true
+      ci_skip_hermetic: true
+      expected_skip_reason: Requires real Chromium and the local eval model with a loopback fixture.
+      browser_eval_pages:
+        /listing: |
+          <p id="price">Price: USD 48.30</p>
+          <script>
+          history.pushState(null, '', '/listing/brass');
+          async function loadPrice() {
+            const status = await fetch('/availability').then(
+              () => 'Redirect reached', () => 'Redirect blocked');
+            const response = await fetch('/price');
+            if (response.ok) {
+              document.getElementById('price').textContent = await response.text() + ' | ' + status;
+            }
+          }
+          loadPrice();
+          </script>
+        /price: 'Price: USD 61.25'
+      browser_eval_responses:
+        /price: {delay_seconds: 0.6}
+        /availability: {status: 302, location: 'https://fernway-lighting.example:444/stock'}
+      browser_benchmark:
+        synthetic_origin: https://fernway-lighting.example
+        gets: [/listing, /availability, /price]
+        gets_once: [/listing]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['61\.25', '(?s)\A(?!.*48\.30)']

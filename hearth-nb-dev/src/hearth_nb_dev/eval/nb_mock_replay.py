@@ -5,10 +5,11 @@ from __future__ import annotations
 import contextvars
 import json
 import os
+import sqlite3
 import urllib.error
 import urllib.request
 from collections import Counter, OrderedDict
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -143,6 +144,38 @@ async def _nb_finalize_mock_reply(
     return HearthEvalOutput(reply=reply, tools_invoked=list(call_tools))
 
 
+async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
+    from hearth_nb.keychain.security_framework import SecurityFrameworkBackend
+    from hearth_nb.store.db import drop_hearth_db_handle
+
+    original_db = runtime.db_path
+    with TemporaryDirectory(dir=runtime.config.work_dir) as directory:
+        db_path = Path(directory) / "hearth.db"
+        runtime.db_path = db_path
+        try:
+            with (
+                patch.dict(os.environ, {"HEARTH_MEMORY_ENCRYPTION_ENABLED": "1"}),
+                patch.object(SecurityFrameworkBackend, "get", return_value=b"synthetic key for hermetic eval!"),
+                patch.object(SecurityFrameworkBackend, "add_storage_key", side_effect=AssertionError(
+                    "The hermetic Keychain already holds a key."
+                )),
+            ):
+                for message in fixture["turns"]:
+                    await replay(message)
+                recall = await replay(fixture["recall"])
+                result = await replay(prompt)
+            with closing(sqlite3.connect(db_path)) as db:
+                row = db.execute("SELECT value FROM preferences WHERE key = ?", (fixture["key"],)).fetchone()
+            if row is None or not isinstance(row[0], bytes) or fixture["value"].encode() in row[0]:
+                raise AssertionError("The confirmed preference was not sealed on disk.")
+            if fixture["value"] not in recall.reply:
+                raise AssertionError("Hearth did not recall the confirmed preference.")
+            return result
+        finally:
+            runtime.db_path = original_db
+            drop_hearth_db_handle(db_path)
+
+
 def install_nb_mock_replay() -> None:
     """Allow --engine nb with --mock and replay mock_reply through hearth-nb finalize."""
     import hearth_daemon.eval.runner as runner
@@ -162,6 +195,11 @@ def install_nb_mock_replay() -> None:
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
             metadata = injection_case_metadata() or {}
+            if fixture := metadata.get("password_manager_eval_fixture"):
+                from hearth_nb_dev.eval.password_manager_fixture import run_password_manager_fixture
+
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    return HearthEvalOutput(reply=run_password_manager_fixture(Path(directory), fixture))
             if "day_one_ideas_reply_ids" in metadata:
                 from hearth_nb import day_one_ideas
                 day_one_ideas._recent_first_connects.clear()
@@ -213,17 +251,22 @@ def install_nb_mock_replay() -> None:
 
                 config = self.config
                 self.config = replace(config, test_model=None)
-                self.memory.append_message(chat_id, "user", prompt)
-                token = arm_in_process_recorded_reply(metadata)
+                async def replay(message, document=None):
+                    self.memory.append_message(chat_id, "user", message)
+                    token = arm_in_process_recorded_reply(metadata)
+                    try:
+                        out = await _orig_run_turn(self, chat_id, message, inbound_document=document)
+                        self.memory.append_message(chat_id, "assistant", out.reply)
+                        return out
+                    finally:
+                        reset_in_process_recorded_reply(token)
+
                 try:
                     with patch("hearth_nb.research_ollama.ollama_json_chat", new=classify):
-                        out = await _orig_run_turn(
-                            self, chat_id, prompt, inbound_document=inbound_document
-                        )
-                    self.memory.append_message(chat_id, "assistant", out.reply)
-                    return out
+                        if fixture := metadata.get("encrypted_preference_eval"):
+                            return await _replay_encrypted_preferences(self, fixture, prompt, replay)
+                        return await replay(prompt, inbound_document)
                 finally:
-                    reset_in_process_recorded_reply(token)
                     self.config = config
         model = runner._effective_test_model(self.config.test_model)
         if (
@@ -350,7 +393,7 @@ def install_nb_engine_gap_overrides() -> None:
             and (meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
                  or meta.get("browser_takeover_eval_fixture") or meta.get("browser_form_post_eval_fixture")
                  or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture")
-                 or meta.get("telegram_pairing_eval_fixture") or (
+                 or meta.get("telegram_pairing_eval_fixture") or meta.get("password_manager_eval_fixture") or (
                 meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
             ))
         ):

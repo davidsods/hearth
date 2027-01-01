@@ -77,6 +77,31 @@ def test_chat_turn_sends_main_ollama_options(
     assert (tmp_path / "data" / "nb").is_dir()
 
 
+def test_chat_sends_correction_guidance_with_prior_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ollama: FakeOllamaServer
+) -> None:
+    _use_tmp_home(monkeypatch, tmp_path, fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    question = "How many centimeters are in two meters?"
+    previous_reply = "Two meters is 20 centimeters."
+    correction = "That conversion is wrong."
+
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": previous_reply}]))
+    assert asyncio.run(chat(question)) == previous_reply
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "pong"}]))
+    assert asyncio.run(chat(correction)) == "pong"
+
+    messages = fake_ollama.state.chat_requests[-1]["messages"]
+    assert [(message["role"], message["content"]) for message in messages[-3:]] == [
+        ("user", question),
+        ("assistant", previous_reply),
+        ("user", correction),
+    ]
+    guidance = next(message["content"] for message in messages if message["role"] == "system")
+    assert "acknowledge the mistake once" in guidance
+    assert "A correction alone does not authorize retrying an action" in guidance
+
+
 def test_gpt_oss_default_reasoning_effort_on_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str, fake_ollama: FakeOllamaServer
 ) -> None:

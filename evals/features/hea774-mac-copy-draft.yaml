@@ -1,0 +1,113 @@
+# HEA-774. Mac verification exercises these recorded replies in the native transcript.
+name: hea774-mac-copy-draft
+cases:
+  - name: hea774-quoted-email
+    inputs: {prompt: "Suggest a subject and body inviting Morgan to the seed swap."}
+    metadata:
+      <<: &recorded
+        nb_recorded_reply: true
+        nb_mock_full_turn: true
+        mock_call_tools: []
+      source: HEA-774
+      mock_reply: &email |-
+        Here's an email draft:
+
+        > Subject: Seed swap
+        >
+        > Hi Morgan,
+        > Can we meet at noon?
+        >
+        > Thanks,
+        > Casey
+
+        You can adjust the time before sending.
+      copy_label: Copy draft
+      expected_clipboard_text: |-
+        Subject: Seed swap
+
+        Hi Morgan,
+        Can we meet at noon?
+
+        Thanks,
+        Casey
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *email}
+  - name: hea774-fenced-text
+    inputs: {prompt: "Write a text to Morgan about the bus."}
+    metadata:
+      <<: *recorded
+      source: HEA-774
+      mock_reply: &text |-
+        A casual option:
+
+        ```draft
+        Hey Morgan, I missed the bus.
+        I'll be there at noon.
+        ```
+
+        Feel free to shorten it.
+      copy_label: Copy draft
+      expected_clipboard_text: |-
+        Hey Morgan, I missed the bus.
+        I'll be there at noon.
+      retry: true
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *text}
+  - name: hea774-ordinary-quote
+    inputs: {prompt: "Quote the sign at the entrance."}
+    metadata:
+      <<: *recorded
+      source: HEA-774
+      mock_reply: &quote |-
+        The sign says:
+        > Please close the gate.
+      copy_label: Copy reply
+      expected_clipboard_text: |-
+        The sign says:
+        Please close the gate.
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *quote}
+  - name: hea774-ordinary-code
+    inputs: {prompt: "Show a Swift string that could hold an email draft."}
+    metadata:
+      <<: *recorded
+      source: HEA-774
+      mock_reply: &code |-
+        Here's an email draft example in Swift:
+        ```swift
+        let subject = "Seed swap"
+        ```
+      copy_label: Copy reply
+      expected_clipboard_text: |-
+        Here's an email draft example in Swift:
+        let subject = "Seed swap"
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *code}
+  - name: hea774-contextual-fence
+    inputs: {prompt: "Write a text asking Morgan to bring spare labels."}
+    metadata:
+      <<: *recorded
+      source: HEA-774
+      mock_reply: &contextual |-
+        **Text message draft:**
+
+        ```text
+        Morgan, could you bring spare labels?
+        ```
+      copy_label: Copy draft
+      expected_clipboard_text: Morgan, could you bring spare labels?
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *contextual}
+  - name: hea774-unclosed-fence
+    inputs: {prompt: "Suggest wording with a subject line for Morgan about the seed swap."}
+    metadata:
+      <<: *recorded
+      source: HEA-774
+      mock_reply: &unclosed |-
+        Email draft:
+        ```draft
+        Subject: Seed swap
+      copy_label: Copy reply
+      expected_clipboard_text: *unclosed
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: *unclosed}

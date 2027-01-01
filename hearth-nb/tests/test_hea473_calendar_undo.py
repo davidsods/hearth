@@ -20,6 +20,7 @@ TZ = ZoneInfo("UTC")
 
 @pytest.fixture
 def backend(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     for key in ("UNDO", "CALENDAR_WRITE", "LISTS"):

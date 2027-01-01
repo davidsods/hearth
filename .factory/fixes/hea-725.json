@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-30T03:16:39.315957+00:00",
+  "base": "9d69e462967f1d8c6e4e49875da5efe3bb9c8b30",
+  "branch": "fix/hea-725",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c4f3-6d49-77d1-8994-398911aa41e0",
+    "head": null,
+    "start": "709d41aea69504c4172a1f4ce0cd168f569460ab"
+  },
+  "done_when": "With the new default-off flag enabled and the existing local egress log configured, the plain HTTPS page fetch writes one request record per non-loopback hop that receives response headers, including redirects. Each record contains a timestamp, normalized destination hostname, fixed reason for fetching a web page, and outbound request-body byte count (zero for these GETs). Exclude URL paths, query strings, headers, cookies, credentials, and bodies. Add a synthetic page-fetch eval and use synthetic HTTP fixtures in focused pytest to verify redirect records, secret exclusion, flag-off behavior, and zero request records for loopback and local-only work. Regenerate docs/flags.md with scripts/gen-flags-table.py. Keep non-test changes within 400 lines. Remaining work includes configuring the log for normal Mac installs, covering failures before response headers and all other outbound paths such as search, browser automation, and Telegram, defining full outbound byte accounting, verifying a complete local-only turn, and building the Hearth.app view and empty state. Change only: hearth-nb/src/hearth_nb/flags.py, hearth-nb/src/hearth_nb/web_search_runtime.py, hearth-nb/tests/test_nb_http_egress.py, evals/features/hea725-outbound-egress-log-view.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea725-outbound-egress-log-view.yaml naming HEA-725 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "908c18c36d039499a55e96cfac25b545f319e6927bff8f9ac8a90a7d6edf1931",
+    "changed": "7ccf4e87f5fadd586416e1d1c179b0734301f7753848078a9cdf2f3e728150d4",
+    "commit": "d06c9e39373fe8ecd81df19a910d2d87c163ff86",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "3eab77a1-efbf-4793-8f2d-37395ed234e2",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "10f08c486f0d5a58dcabeb62cf2304e54ebefbcdb7f33f87e3e66045c0ca187b",
+      "proof": "d154d647230b8ab75074f1e892ed28bc67448ef27651cf49b92123edc0a6662b",
+      "requirements": "dbba9f273d148277fa659773fe6c8dffe5824b861d9d873ce6850871eeae82f7",
+      "review_level": "P1",
+      "tests_workflows": "c7acaa701b6f4eac3d46ad56d345d07b21d4cddde56ab88330cedff0227f52b7"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-30T03:16:39.300541+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T03:16:55.605070+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-30T03:22:00.370977+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "db629b55d1f7aaeb24777651a53240b22cd8128c",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-725 slice: Privacy: Mac app view showing everything sent off the Mac and where it went",
+  "worker": "codex"
+}

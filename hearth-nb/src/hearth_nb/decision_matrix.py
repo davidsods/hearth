@@ -59,6 +59,7 @@ _SOURCE_NEGATION = re.compile(r"\b(?:\w+n['’]t|not|never|no|without|skip|avoid
 _ASIDE_AFTER_NEGATION = _SOURCE_NEGATION.pattern + r"[^,;\n]*,[^,;\n]*$"
 _POST_EXCLUSION = re.compile(
     r"\s+(?:(?:is|should|must|may|can)\s+(?:never|not)|cannot"
+    r"|(?P<not_working>isn['’]t\s+working)\b"
     r"|(?:is|are|was|were|should|must|could|would|do|does|did)n['’]t|can['’]t"
     r"|(?:is|are(?:\s+both)?|remains?)\s+off(?:\s+|-)limits)\b", re.I,
 )
@@ -318,7 +319,8 @@ def _field_exclusion_start(unquoted: str, start: int, end: int) -> tuple[int | N
                 break
         else:
             words = " ".join(match.group().split()).casefold()
-            if "off" not in words and words != "cannot" and not rest.startswith(("be ", "to be ")):
+            if ("off" not in words and words != "cannot" and not match["not_working"]
+                    and not rest.startswith(("be ", "to be "))):
                 if rest[:1].isalnum():
                     continue
         rest = rest.rstrip(".!?;: ")

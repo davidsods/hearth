@@ -1,0 +1,15 @@
+# The installer behavior is exercised by tests/test_install_side_by_side_test_app.py.
+name: hea700-test-app-successful-run
+cases:
+  - name: hea700-test-app-successful-run
+    inputs:
+      prompt: Reply with exactly HEA-700-OK.
+    metadata:
+      source: HEA-700
+      area: test-app
+      nb_recorded_reply: true
+      mock_reply: "HEA-700-OK"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "HEA-700-OK"

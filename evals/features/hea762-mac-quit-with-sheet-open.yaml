@@ -1,0 +1,19 @@
+# The recorded reply seeds history for the native quit and restart harness.
+name: hea762-mac-quit-with-sheet-open
+cases:
+  - name: hea762-quit-with-find-in-chats-open
+    inputs:
+      prompt: "Plan an indoor herb garden"
+    metadata:
+      source: HEA-762
+      flag: hearth.macWorkspace.enabled
+      unsent: "  Add basil and mint.\nLeave room for thyme.  "
+      in_flight: "Draw a map of the greenhouse"
+      mock_reply: "Start with two sunny shelves."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Start with two sunny shelves."

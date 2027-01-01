@@ -59,7 +59,8 @@ import Foundation
         try await capture()
         precondition(samples == 0 && prompts.count == 1)
         precondition(prompts[0]
-            == "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action.")
+            == "You are Hearth, a local chat assistant. You can explain and draft in chat. You have no tools in this conversation. Never claim to have read connected data, scheduled a reminder, or taken an action. As a private assistant running on the user's Mac, lead with Mac apps and other on-Mac options such as TextEdit, Numbers, Reminders, and Calendar before cloud services, and say what you can explain or draft in chat when you cannot take an action.",
+            "The clock-off request must use the full base prompt.")
         messages = [user]
         defaults.set(true, forKey: OllamaService.macLocalClockFlag)
         try await capture()
