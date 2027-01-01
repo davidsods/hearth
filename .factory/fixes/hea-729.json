@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T15:51:51.610080+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T15:52:04.473872+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "6368be8a95097eb915224dbe8d5215c27bbb617f",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-729 slice: iMessage: receive and reply to Hearth conversations over iMessage in hearth-nb"
+  "why": "HEA-729 slice: iMessage: receive and reply to Hearth conversations over iMessage in hearth-nb",
+  "worker": "codex"
 }
