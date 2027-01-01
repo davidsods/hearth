@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T12:39:57.366202+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T12:40:07.748735+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "13ace6f7993e164a3ba2cedaa80efac7d4db2e4b",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-748 slice: Memory: \"What Hearth remembers\" view in the Mac app, with delete"
+  "why": "HEA-748 slice: Memory: \"What Hearth remembers\" view in the Mac app, with delete",
+  "worker": "codex"
 }
