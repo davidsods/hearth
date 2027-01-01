@@ -212,7 +212,9 @@ def test_saved_chats_encrypt_and_reopen_safely(native_host, tmp_path, dataset_pa
     def assert_sealed(path):
         saved = path.read_bytes()
         assert prompt.encode() not in saved and reply.encode() not in saved
-        assert json.loads(saved)["version"] == 1
+        envelope = json.loads(saved)
+        assert envelope["version"] == 1
+        assert envelope["combined"]
         return saved
 
     if dataset_path == PREFLIGHT:
