@@ -7,9 +7,9 @@ import subprocess
 import yaml
 
 
-def check_activity_unavailable_reason(executable, dataset, tmp_path):
+def check_activity_unavailable_reason(executable, dataset, tmp_path, *, ticket="hea825"):
     case = yaml.safe_load(dataset.read_text())["cases"][0]
-    assert case["name"].startswith("hea825-")
+    assert case["name"].startswith(f"{ticket}-")
     fixture = case["metadata"]
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
            "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}

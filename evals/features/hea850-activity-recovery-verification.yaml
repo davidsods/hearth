@@ -1,0 +1,26 @@
+# The native workspace pytest uses the journal scenario. The text evaluator
+# checks a separate local engine turn and does not drive the Activity view.
+name: hea850-activity-recovery-verification
+cases:
+  - name: hea850-current-engine-corrupt-journal-retry
+    inputs:
+      prompt: "Reply with only these two lowercase letters, with no punctuation: ok"
+    metadata:
+      source: HEA-850
+      scenarios:
+        - name: current-unreadable
+          engine: nb
+          spoken: ["Hearth couldn't read its activity log.", "Retry"]
+          afterRetry: ["Hearth sent a message to recovery.example.", "Allow once"]
+      row:
+        action: send_outbound_message
+        at: '2026-01-02T10:00:00+00:00'
+        forward:
+          destination: recovery.example
+          approval: allow_once
+          summary: SYNTHETIC_RECOVERY_MESSAGE
+      hidden: ["SYNTHETIC_RECOVERY_MESSAGE"]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "ok"
