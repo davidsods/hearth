@@ -19,7 +19,15 @@ from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
 from hearth_nb.flags import flag_env_value, nb_semantic_preference_routing_enabled
-from hearth_nb.memory_learn import LearnedFact, memory_learn_enabled, resolve_offer, stage_offer, telegram_offer_draft
+from hearth_nb.memory_learn import (
+    LearnedFact,
+    _is_chat_text,
+    _sensitive,
+    memory_learn_enabled,
+    resolve_offer,
+    stage_offer,
+    telegram_offer_draft,
+)
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
@@ -42,9 +50,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_DIET_DISCLOSURE = re.compile(r"i(?:['’]m| am) (vegan|vegetarian|pescatarian)[.!]?", re.IGNORECASE)
 _ORDINARY_PREFERENCE_DISCLOSURE = re.compile(
-    r"(?:i(?:['’]m| am) (?:vegan|vegetarian|pescatarian)"
-    r"|i (?:prefer|like|dislike) [\w'’ -]+"
+    r"(?:i (?:prefer|like|dislike) [\w'’ -]+"
     r"|my favou?rite [\w -]+ is [\w'’ -]+)[.!]?",
     re.IGNORECASE,
 )
@@ -627,15 +635,24 @@ async def apply_preference_turn_before_agent(
         setup.model_user_text = preference_list_model_user_text(user_text, store)
     elif learning and allow_offer and (pref is None or pref.consent_fact is not None):
         if channel == "hearth-nb":
+            auto_turn = (
+                get_reminder_turn_context() if flag_env_value("HEARTH_NB_AUTOMATIC_MEMORY_SAVE_ENABLED") else None
+            )
+            if auto_turn is not None and (diet := _DIET_DISCLOSURE.fullmatch(user_text)):
+                # The exact wording grounds both the fixed key and the value.
+                # Other disclosures still need the learner's semantic checks.
+                if _is_chat_text(user_text) and not _sensitive(user_text):
+                    fact = LearnedFact("diet", diet[1].lower())
+                    setup.early_reply = _save_ordinary_preference(store, fact, auto_turn, settings.data_dir)
+                return setup
             setup.offer = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
             if (
                 setup.offer is not None
-                and flag_env_value("HEARTH_NB_AUTOMATIC_MEMORY_SAVE_ENABLED")
+                and auto_turn is not None
                 and _ORDINARY_PREFERENCE_DISCLOSURE.fullmatch(user_text.strip())
-                and (turn := get_reminder_turn_context()) is not None
             ):
                 fact, setup.offer = setup.offer, None
-                setup.early_reply = _save_ordinary_preference(store, fact, turn, settings.data_dir)
+                setup.early_reply = _save_ordinary_preference(store, fact, auto_turn, settings.data_dir)
         elif channel == "telegram" and (draft := telegram_offer_draft.get()) is not None:
             if turn := get_reminder_turn_context():
                 draft.fact = setup.offer = await stage_offer(settings, store, user_text, telegram_chat_id=turn.chat_id)

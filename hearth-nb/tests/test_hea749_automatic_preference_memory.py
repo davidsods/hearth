@@ -15,6 +15,7 @@ def test_local_chat_saves_reuses_and_can_undo_ordinary_preference(tmp_path, monk
     for name in ("MEMORY_LEARN", "AUTOMATIC_MEMORY_SAVE", "UNDO"):
         monkeypatch.setenv(f"HEARTH_NB_{name}_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_THREAD_HISTORY_ENABLED", "0")
+    classifier_key = "user.diet"
 
     async def ollama(_transport, request):
         assert request.url.host == "127.0.0.1"
@@ -24,7 +25,9 @@ def test_local_chat_saves_reuses_and_can_undo_ordinary_preference(tmp_path, monk
             source = json.loads(messages[-1]["content"])["message"]
             # Simulate an overeager classifier. Hearth must screen sensitive input itself.
             value = "vegetarian" if "vegetarian" in source else "prefer"
-            return httpx.Response(200, json={"message": {"content": json.dumps({"key": "diet", "value": value})}})
+            return httpx.Response(
+                200, json={"message": {"content": json.dumps({"key": classifier_key, "value": value})}},
+            )
         assert request.url.path == "/v1/chat/completions"
         if messages[-1]["content"] == "What should I make for dinner?":
             assert not any(m["role"] == "assistant" for m in messages)
@@ -69,6 +72,7 @@ def test_local_chat_saves_reuses_and_can_undo_ordinary_preference(tmp_path, monk
     assert "removed saved preference diet" in say("Undo that.")
     assert store.list_preferences() == []
 
+    classifier_key = "diet"
     for secret in (
         "I prefer the password SyntheticPass.",
         "I prefer card number 4111 1111 1111 1111.",
