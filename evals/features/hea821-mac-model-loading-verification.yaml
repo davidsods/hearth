@@ -1,4 +1,4 @@
-# HEA-821 follow-up: hermetic mock turn for post-merge Mac verification with live qwen4.
+# HEA-821 verifies an exact model reply on Mac, with a scripted reply only in mock runs.
 # Load-state UI for "Getting Hearth's AI ready…" stays in hea779-mac-model-loading-status.yaml.
 name: hea821-mac-model-loading-verification
 cases:
@@ -8,7 +8,7 @@ cases:
     metadata:
       source: HEA-821
       nb_recorded_reply: true
-      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
       mock_call_tools: []
       mock_reply: "Four"
     evaluators:
