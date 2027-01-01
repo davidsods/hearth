@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T14:48:17.455514+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T14:48:30.710375+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "b92d10bf77b5dfa37f704a146f1372db0e708b83",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-755 slice: Documents: create a Word document from chat with a destination preview and confirmation (HEA-730 follow-up)"
+  "why": "HEA-755 slice: Documents: create a Word document from chat with a destination preview and confirmation (HEA-730 follow-up)",
+  "worker": "codex"
 }
