@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-31T13:56:12.978791+00:00",
+  "base": "3c9fdb61bb03a6d0d28143fead89bbf4a4636ada",
+  "branch": "fix/hea-759",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2cc63-4530-7f83-ad85-7abef647aaa2",
+    "head": null,
+    "start": "6712fe02b84062639ed81b52bdd0eaeb04f235f7"
+  },
+  "done_when": "HEA-758 is already on main. Extend its existing browser-table chat handler to handle a save request for one supported visible table at an explicit URL or for the same sender's recent HEA-758 table when they say 'save this table of train times as a spreadsheet'. If there is no recent table, ask for the URL. Show the header, up to five data rows, and the exact absolute.csv path in a per-chat folder under Hearth's local files directory. Keep the original sanitized CSV bytes in a bounded, expiring in-memory snapshot and keep cell content out of model context and the approval record. Use the existing sender- and chat-bound approval gate. After the preview is delivered, an explicit Yes saves the complete snapshot once to the previewed path and reports that path. Decline, expiry, replay, or a reply from another sender creates no CSV. Publish atomically without replacing an existing file and report a collision at the previewed path. Keep the save feature off by default behind a separate opt-in pending Forge safety review. Extend the existing browser-table evaluator with an optional save scenario that checks six or more synthetic rows, the exact preview path, absence of a CSV before approval, exact saved bytes after approval, and collision handling. The new case uses the hea759- prefix and passes 5/5. The save flow is deterministic and requires no model call. Change only: hearth-nb/src/hearth_nb/turn/handlers/browser_table_csv.py, hearth-nb/src/hearth_nb/approvals_store.py, hearth-nb/src/hearth_nb/channels/telegram_approvals.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py, evals/features/hea759-table-csv-save.yaml. Add a NEW eval case at evals/features/hea759-table-csv-save.yaml naming HEA-759. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-31T13:56:12.921187+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T13:56:25.846709+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "3e54fa59a2174b138c7fbb3e7a23822bfb6d7f01",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-759 slice: Browser: preview a web table as a spreadsheet in chat and save it after approval (HEA-541 slice 2)",
+  "worker": "codex"
+}

@@ -413,7 +413,10 @@ def test_app_doctor_checks_nb_before_legacy_doctor() -> None:
 
 def test_settings_view_has_no_engine_toggle() -> None:
     swift = (REPO / "HearthApp/Hearth/HearthSettingsView.swift").read_text(encoding="utf-8")
-    assert "Toggle(" not in swift
+    assert "HearthEngine" not in swift
+    assert "hearthEngine" not in swift
+    assert "HearthNbCutoverStore" not in swift
+    assert "hearthNbCutoverEnabled" not in swift
     assert "applyEngineSelection" not in swift
     assert "engineToggleAvailable" not in swift
 

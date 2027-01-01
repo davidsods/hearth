@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-31T02:11:11.132639+00:00",
+  "base": "97f736ef4a9d131941051097c8cd22b7c0796143",
+  "branch": "fix/hea-781",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c9dd-b8b3-73e3-a87e-fad778a81aa8",
+    "head": null,
+    "start": "8c6b15f363bc7e463bf5fe1b514d51c6b249eb02"
+  },
+  "done_when": "Markdown headings, the Flame Keyhole sidebar icon, and the sleep-mode limits notice each use `object(forKey:) as? Bool ?? true`. With all three keys unset, the native tests verify that `## Heading` renders as a heading, the bundled icon appears in the sidebar, and the notice appears before Telegram linking. Each test also verifies that setting its key to `false` restores the previous behavior. Preserve existing Copy Reply, sidebar accessibility, and Settings navigation coverage. The new `hea781-` eval case passes with synthetic fixtures, and the native tests verify the Swift defaults and rendering. Change only: HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/WorkspaceChecks.swift, tests/test_hea506_mac_workspace.py, tests/test_hea574_settings_connections.py, evals/features/hea781-mac-default-on-non-safety.yaml. Add a NEW eval case at evals/features/hea781-mac-default-on-non-safety.yaml naming HEA-781. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "5986ae09d7170d930c9a9bfedfb7124b248b11736b5466d8250bda8975edff36",
+    "changed": "a84095b5011bdb21e7c2ecd6e8cbf39c3fe7d7c4db49d5238081a7e3ca31bd43",
+    "commit": "7139a7c3bfed9067e556d4a10de1b8f828ac6496",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "90578354-8b98-4930-a1ef-6e92bb949c3d",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "52f9d17e37637068db0990ea25fb36963f467371b45460ab7ff02969193ce7c3",
+      "proof": "700d65c209120063a93ea92779617c11519e3a6f21de93283a763e1d898fe3dd",
+      "requirements": "b65da7136321e8b209ac84ed8bcda9d77cdd4c6e132ea5c7f6918f42c7f99b26",
+      "review_level": "P1",
+      "tests_workflows": "d5aaab0c750ecf560688b81cffcd319a11931cd663d83c4026a66cef87155c8f"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-31T02:11:11.108863+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T02:11:19.218038+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T02:29:59.447233+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "49d9b58391d398108fcc498634eeca9fb50406e5",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-781 slice: Mac app: turn on passing non-safety chat and workspace features by default",
+  "worker": "codex"
+}

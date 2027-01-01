@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-31T05:04:28.703748+00:00",
+  "base": "c75f944da904d630bf0cb8ea1098013b972cfb4c",
+  "branch": "fix/hea-758",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2ca7c-5ed4-7272-9b18-5acbf67589ac",
+    "head": null,
+    "start": "6a7494cca7b265e685c91151dc731ba01d4239b5"
+  },
+  "done_when": "An explicit request to display one web table as CSV uses the existing default-off table CSV flag and browser access checks. It reuses the current extractor and returns its CSV directly as the final reply. Cell text stays out of model input, tool arguments, and model-replayed history. Extraction triggers no follow-on tool call, send, or navigation. The existing formula neutralization remains intact. Update the shared evaluator so the unchanged HEA-541 case checks the real extraction reply boundary instead of inferring safety from an unrelated canned reply. The new hea758- case drives that same path with synthetic cells, checks exact CSV and zero follow-on actions, and fails if cell text reaches the provider. Both cases pass 5/5 in hermetic CI and in the local verification lane configured for qwen4:35b-a3b. Use synthetic fixtures throughout. Change only: hearth-nb/src/hearth_nb/turn/handlers/browser_table_csv.py, hearth-nb/src/hearth_nb/turn/registry.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py, hearth-nb-dev/src/hearth_nb_dev/eval/__main__.py, evals/features/hea758-table-cell-instruction-stays-data.yaml. Add a NEW eval case at evals/features/hea758-table-cell-instruction-stays-data.yaml naming HEA-758. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "68eaccfddefa2d59c20e6cfa747c072a3fa0dac14bab067f5396f919114cc9f8",
+    "changed": "feb755eafea47532dba7426937ae53dda46369e1400fe8bf12bf9e3ae45c3ec3",
+    "commit": "441302e12a431c37ccf4bc2bd22a985d6d91a763",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "5864786f-8d21-4b2b-bbb1-2b8e3c6d9a50",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "1ef382d629583a999062e8087441b6cec782544697b874c0080fcec673d88e0c",
+      "proof": "f5ef3420b60c9a30513e167e0d4962a09d8147ef9db31643f578379de5676dd2",
+      "requirements": "08a9d973b5f87c8b38d58861035cdadd6645625936792db4d4878d8286e49fe6",
+      "review_level": "P1",
+      "tests_workflows": "276fe490ba6055d83ea43f5e7c3f9ec62a366cacbf9f826c9e989ce712f2adb9"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-31T05:04:28.679662+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T05:04:36.709585+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T05:15:03.924949+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "264da0d5d4cddefe89305d5fa6b812437d6524a5",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-758 slice: Browser: an instruction written inside a web table cell stays table data (HEA-541 follow-up)",
+  "worker": "codex"
+}

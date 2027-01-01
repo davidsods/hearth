@@ -14,7 +14,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "activity", "app-lock-setting", "settings-appearance"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -43,6 +43,18 @@ private struct Fixture: Decodable {
             try await checkEarlyMeeting(arguments)
             return
         }
+        if arguments[0] == "weekday-reminder" {
+            try await checkWeekdayReminder(arguments)
+            return
+        }
+        if arguments[0] == "contact-details" {
+            try await checkContactDetails(arguments)
+            return
+        }
+        if arguments[0] == "mac-chat-context" {
+            try await checkMacChatContext(arguments)
+            return
+        }
         if arguments[0] == "experience" {
             try await checkExperience(arguments)
             return
@@ -63,6 +75,14 @@ private struct Fixture: Decodable {
             try await checkDebug(arguments)
             return
         }
+        if arguments[0] == "activity" {
+            try await checkActivity(arguments)
+            return
+        }
+        if arguments[0] == "privacy-history" {
+            try await checkPrivacyHistory(arguments)
+            return
+        }
         if arguments[0] == "connect-offer" {
             try await checkConnectOffer(arguments)
             return
@@ -71,6 +91,8 @@ private struct Fixture: Decodable {
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: config))
         let store = makeStore(fixture, arguments: arguments)
         switch arguments[0] {
+        case "settings-appearance":
+            await checkSettingsAppearance(store)
         case "telegram-link":
             try await checkTelegramLink(store, fixture: fixture)
         case "seed":
@@ -78,6 +100,8 @@ private struct Fixture: Decodable {
             checkPalette()
         case "reopen":
             await checkLaunchLock(store, fixture: fixture, arguments: arguments)
+        case "app-lock-setting":
+            await checkAppLockSetting(store, fixture: fixture, phase: arguments[5])
         case "unreadable":
             store.load()
             precondition(store.chats.count == 1)
@@ -99,6 +123,171 @@ private struct Fixture: Decodable {
         let children = attribute(node, "accessibilityChildren") as? [NSObject] ?? []
         return [node] + children.flatMap(descendants)
     }
+    @MainActor private static func checkActivity(_ args: [String]) async throws {
+        struct Scenario: Decodable { let spoken, hidden: [String] }
+        let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
+        NSTimeZone.default = TimeZone(secondsFromGMT: -8 * 3600)!
+        let store = WorkspaceChats(support: URL(fileURLWithPath: args[1], isDirectory: true),
+                                   reply: { _ in fatalError("No reply expected") }, guardRoot: nil,
+                                   runtime: .init(enabled: { false }))
+        let suite = "hearth.activity-fixture.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let host = NSHostingView(rootView: MacWorkspace(store: store).defaultAppStorage(preferences))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+        func labels(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                (attribute(node, $0) as? String)?
+                    .replacingOccurrences(of: "\u{202F}", with: " ")
+                    .replacingOccurrences(of: "\u{00A0}", with: " ")
+            }
+        }
+        func activityButton() -> NSObject? {
+            nodes().first {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && labels($0).contains("Activity")
+            }
+        }
+        let buttonDeadline = ContinuousClock.now + .seconds(4)
+        while activityButton() == nil && ContinuousClock.now < buttonDeadline { await Task.yield() }
+        let action = NSSelectorFromString("accessibilityPerformPress")
+        guard let button = activityButton(), button.responds(to: action) else {
+            preconditionFailure("Activity is missing from the default workspace sidebar")
+        }
+        _ = button.perform(action)
+        let deadline = ContinuousClock.now + .seconds(4)
+        var spoken: [String]
+        repeat {
+            spoken = nodes().flatMap(labels)
+            var remaining = spoken[...]
+            if fixture.spoken.allSatisfy({ text in
+                guard let index = remaining.firstIndex(of: text) else { return false }
+                remaining = remaining.suffix(from: index + 1)
+                return true
+            }) {
+                precondition(!fixture.hidden.contains { spoken.joined(separator: " ").contains($0) })
+                return
+            }
+            await Task.yield()
+        } while ContinuousClock.now < deadline
+        preconditionFailure("Missing or out-of-order Activity content \(fixture.spoken) in \(spoken)")
+    }
+
+    @MainActor private static func checkPrivacyHistory(_ args: [String]) async throws {
+        struct Scenario: Decodable {
+            let spoken, hidden: [String]
+            let checkUnreadable: Bool?
+        }
+        let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[3])))
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        let log = URL(fileURLWithPath: args[2])
+        let original = try Data(contentsOf: log)
+        NSTimeZone.default = TimeZone(secondsFromGMT: -8 * 3600)!
+        let preference = "hearth.macWorkspace.whatLeftYourMac.enabled"
+        let title = "What left your Mac"
+        let suite = "hearth.privacy-fixture.\(UUID().uuidString)"
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = WorkspaceChats(support: support, reply: { _ in fatalError("No reply expected") },
+                                   guardRoot: nil, runtime: .init(enabled: { false }))
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let host = NSHostingView(rootView: MacWorkspace(store: store).defaultAppStorage(preferences))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+        func labels(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                (attribute(node, $0) as? String)?.replacingOccurrences(of: "\u{202F}", with: " ")
+                    .replacingOccurrences(of: "\u{00A0}", with: " ")
+            }
+        }
+        func waitFor(_ required: [String], excluding excluded: [String] = []) async -> [String] {
+            let deadline = ContinuousClock.now + .seconds(4)
+            var spoken: [String]
+            repeat {
+                spoken = nodes().flatMap(labels)
+                if required.allSatisfy(spoken.contains), !excluded.contains(where: spoken.contains) { return spoken }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing spoken content \(required) in \(spoken)")
+        }
+        func press(_ title: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let button = nodes().first(where: {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && labels($0).contains(title)
+            }), button.responds(to: action) else { preconditionFailure("Missing action: \(title)") }
+            _ = button.perform(action)
+        }
+
+        let initial = await waitFor(["Connections"])
+        precondition(!initial.contains(title))
+        preferences.set(true, forKey: preference)
+        _ = await waitFor([title])
+        press(title)
+        let spoken = await waitFor(fixture.spoken)
+        let positions = fixture.spoken.map { spoken.firstIndex(of: $0)! }
+        precondition(positions == positions.sorted(), "Privacy history is out of order: \(spoken)")
+        precondition(!fixture.hidden.contains { spoken.joined(separator: " ").contains($0) })
+        let after = try Data(contentsOf: log)
+        precondition(after == original, "Reading the privacy history changed the log")
+
+        press("Connections")
+        _ = await waitFor(["Connections"], excluding: fixture.spoken)
+        try Data().write(to: log)
+        press(title)
+        _ = await waitFor(["Nothing has left your Mac yet."])
+        let empty = try Data(contentsOf: log)
+        precondition(empty.isEmpty, "Reading the empty log changed it")
+
+        press("Connections")
+        _ = await waitFor(["Connections"], excluding: ["Nothing has left your Mac yet."])
+        try FileManager.default.removeItem(at: log)
+        press(title)
+        _ = await waitFor(["Privacy history is unavailable."])
+        precondition(!FileManager.default.fileExists(atPath: log.path))
+
+        if fixture.checkUnreadable == true {
+            press("Connections")
+            _ = await waitFor(["Connections"], excluding: ["Privacy history is unavailable."])
+            try original.write(to: log)
+            let files = FileManager.default
+            let permissions = try files.attributesOfItem(atPath: log.path)[.posixPermissions]!
+            try files.setAttributes([.posixPermissions: 0], ofItemAtPath: log.path)
+            defer { try? files.setAttributes([.posixPermissions: permissions], ofItemAtPath: log.path) }
+            precondition(!files.isReadableFile(atPath: log.path), "Fixture must deny read access")
+            press(title)
+            let unavailable = await waitFor(["Privacy history is unavailable."])
+            let spoken = unavailable.joined(separator: " ")
+            precondition(!spoken.contains(log.path) && !spoken.contains("PermissionError"))
+            precondition(!fixture.hidden.contains(where: spoken.contains))
+            let after = try files.attributesOfItem(atPath: log.path)
+            precondition(after[.posixPermissions] as? Int == 0)
+            try files.setAttributes([.posixPermissions: permissions], ofItemAtPath: log.path)
+            let restored = try Data(contentsOf: log)
+            precondition(restored == original, "Reading the unreadable log changed it")
+        }
+        preferences.removeObject(forKey: preference)
+        _ = await waitFor(["Connections"], excluding: [title, "Privacy history is unavailable."])
+    }
+
     @MainActor private static func checkConnectOffer(_ args: [String]) async throws {
         struct Scenario: Decodable {
             let prompt: String
@@ -159,8 +348,15 @@ private struct Fixture: Decodable {
         }
 
         let skip = "Skip for now"
-        let allButtons = Set(scenarios.flatMap(\.buttons))
+        let allButtons: Set<String> = ["Connect Email", "Connect Calendar", "Connect Files"]
         let scopeFile = ConnectionScopes.file(in: support)
+        func saveScope(for scenario: Scenario) throws {
+            guard scenario.savedEmail == true else { return }
+            var scopes = ConnectionScopes()
+            scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
+            try scopes.save(in: support)
+        }
+
         func turn(_ scenario: Scenario, in id: URL, offered: Bool = true) async throws {
             store.setDraft(scenario.prompt, in: id)
             let sent = await store.send(in: id)
@@ -168,11 +364,11 @@ private struct Fixture: Decodable {
             let saved = try FirstLocalChatHistory.read(from: id)
             let reply = offered ? scenario.reply : "Ordinary local reply."
             precondition(saved.suffix(2).map(\.content) == [scenario.prompt, reply],
-                         "Missing saved connection guidance: \(saved.last?.content ?? "<empty>")")
+                         "Wrong saved reply for \(scenario.prompt): \(saved.last?.content ?? "<empty>")")
             let expectedButtons = offered ? Set(scenario.buttons) : []
             let expectedItems = expectedButtons.union(["Hearth, " + reply]).union(offered ? [skip] : [])
-            let labels = Set(await waitFor(expectedItems))
-            precondition(labels.intersection(allButtons) == expectedButtons && labels.contains(skip) == offered)
+            let excludedItems = allButtons.subtracting(expectedButtons).union(offered ? [] : [skip])
+            _ = await waitFor(expectedItems, excluding: excludedItems)
         }
 
         func press(_ label: String) {
@@ -195,11 +391,7 @@ private struct Fixture: Decodable {
             show(separate)
             try await turn(weekly, in: separate)
             for scenario in scenarios.dropFirst() {
-                if scenario.savedEmail == true {
-                    var scopes = ConnectionScopes()
-                    scopes.email = .init(account: "synthetic", label: "Fixture", path: ["Inbox"])
-                    try scopes.save(in: support)
-                }
+                try saveScope(for: scenario)
                 let id = store.create()!
                 show(id)
                 try await turn(scenario, in: id)
@@ -207,11 +399,18 @@ private struct Fixture: Decodable {
                 let button = scenario.buttons[0]
                 press(button)
                 let sources: Set<String> = ["Email", "Calendar", "Files"]
-                let labels = await waitFor(sources.union(["Access controls unavailable"]))
+                let labels = await waitFor(sources.union(["Hearth’s engine isn’t running.", "Retry"]))
                 precondition(labels.first(where: sources.contains) == String(button.dropFirst("Connect ".count)),
                              "Connections did not open at \(button)")
                 let after = try? Data(contentsOf: scopeFile)
                 precondition(before == after, "Opening Connections changed saved access")
+            }
+        case "natural-phrasing":
+            for scenario in scenarios {
+                try saveScope(for: scenario)
+                let id = store.create()!
+                show(id)
+                try await turn(scenario, in: id, offered: !scenario.buttons.isEmpty)
             }
         default:
             fatalError("Unexpected test phase")
@@ -266,18 +465,17 @@ private struct Fixture: Decodable {
         let inset = 14 * scale
         let headerRows = (14 * scale)..<(40 * scale)
         let iconColumns = inset..<(inset + side * scale)
-        var blankHeader: NSBitmapImageRep?
+        var defaultHeader: NSBitmapImageRep?
+        render { defaultHeader = $0 }
+
+        UserDefaults.standard.register(defaults: [flag: false])
         render { off in
             let background = off.colorAt(x: inset - 1, y: headerRows.lowerBound)
             precondition(headerRows.allSatisfy { y in
                 iconColumns.allSatisfy { x in off.colorAt(x: x, y: y) == background }
-            }, "The default sidebar header must reserve a blank icon slot")
-            blankHeader = off
-        }
+            }, "Disabling the sidebar icon must reserve a blank icon slot")
 
-        UserDefaults.standard.register(defaults: [flag: true])
-        render { on in
-            let off = blankHeader!
+            let on = defaultHeader!
             var changedRows = Set<Int>()
             var colors = Set<NSColor>()
             for y in headerRows {
@@ -616,6 +814,51 @@ private struct Fixture: Decodable {
         precondition(FirstLaunch.isActive() != workspaceEnabled)
     }
 
+    /// Refresh a scheduler-written snapshot with an isolated native profile and notification sink.
+    @MainActor private static func checkWeekdayReminder(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let snapshot = support.appendingPathComponent("data/mac-checks.json")
+        let dueID = arguments[5], dueText = arguments[6]
+        var posted: [String] = []
+        func make() -> WorkspaceChats {
+            WorkspaceChats(support: support,
+                           guardRoot: URL(fileURLWithPath: arguments[2]), python: URL(fileURLWithPath: arguments[3]),
+                           runtime: .init(enabled: { true }, running: { true }, notify: { _, update in
+                               posted.append("\(update.chat):\(update.id)")
+                               return .posted
+                           }))
+        }
+
+        let origin = "Watering schedule"
+        let second = "Separate chat"
+        try FirstLocalChatHistory.write([.init(role: "user", content: origin)], to: support)
+        let other = make().create()!
+        try FirstLocalChatHistory.write([.init(role: "user", content: second)], to: other)
+        let otherFile = FirstLocalChatHistory.file(in: other)
+        let otherBytes = try Data(contentsOf: otherFile)
+        try Data(contentsOf: URL(fileURLWithPath: arguments[4])).write(to: snapshot, options: .atomic)
+
+        func verify(_ workspace: WorkspaceChats) throws {
+            let history = workspace.chats.first { $0.id == support }!.messages
+            precondition(history.map(\.content) == [origin, dueText])
+            precondition(history.last?.role == "assistant" && history.last?.update == dueID)
+            precondition(workspace.chats.first { $0.id == other }?.messages.map(\.content) == [second])
+            let currentOther = try Data(contentsOf: otherFile)
+            precondition(currentOther == otherBytes && posted == ["first:\(dueID)"])
+        }
+
+        let workspace = make()
+        await workspace.refreshChecks()
+        try verify(workspace)
+        await workspace.refreshChecks()
+        try verify(workspace)
+        let restarted = make()
+        restarted.load()
+        try verify(restarted)
+        await restarted.refreshChecks()
+        try verify(restarted)
+    }
+
     /// One chat turns a check on, gets its update once, and a notification opens that update.
     @MainActor private static func checkEarlyMeeting(_ arguments: [String]) async throws {
         let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
@@ -684,10 +927,131 @@ private struct Fixture: Decodable {
         store.setDraft("Synthetic question", in: id)
         await store.send(in: id)
         precondition(store.chats[1].messages.last?.content == "Ordinary reply")
+
+        // HEA-649: feed a synthetic due update through the app's normal refresh and delivery path.
+        struct MessageRecord: Equatable {
+            let role: String
+            let content: String
+            let update: String?
+        }
+        let reminders = store.create()!, reminderChat = reminders.lastPathComponent
+        func transcripts(_ workspace: WorkspaceChats) -> [URL: [MessageRecord]] {
+            Dictionary(uniqueKeysWithValues: workspace.chats.map { chat in
+                (chat.id, chat.messages.map { MessageRecord(role: $0.role, content: $0.content, update: $0.update) })
+            })
+        }
+        let baseline = transcripts(store)
+        precondition(baseline[other]?.count == 2 && baseline[reminders] == [])
+        let due = "\(reminderChat)/routine-2030-01-08"
+        let text = "Reminder: water the basil"
+        var expected = baseline
+        expected[reminders] = [MessageRecord(role: "assistant", content: text, update: due)]
+        let expectedNotifications = log.notified + [due]
+        try JSONSerialization.data(withJSONObject: ["checks": [], "updates": [["id": due, "chat": reminderChat, "text": text]]])
+            .write(to: snapshot, options: .atomic)
+
+        for _ in 0..<3 {
+            await store.refreshChecks()
+            precondition(transcripts(store) == expected && log.notified == expectedNotifications)
+        }
+        let restarted = make()
+        restarted.load()
+        precondition(transcripts(restarted) == expected)
+        for _ in 0..<2 {
+            await restarted.refreshChecks()
+            precondition(transcripts(restarted) == expected && log.notified == expectedNotifications)
+        }
+    }
+
+    @MainActor private static func checkMacChatContext(_ arguments: [String]) async throws {
+        let guards = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[2])
+        let messages = [FirstLocalChatMessage(role: "user", content: arguments[3])]
+        guard arguments.count > 4 else {
+            let reply = try await OllamaService.localReply(
+                model: "qwen4:35b-a3b", messages: messages, guardRoot: guards, python: python
+            )
+            print(reply.content)
+            return
+        }
+
+        let recorded = arguments[4]
+        for clockEnabled in [false, true] {
+            UserDefaults.standard.set(clockEnabled, forKey: OllamaService.macLocalClockFlag)
+            let reply = try await OllamaService.localReply(
+                model: "synthetic:model", messages: messages, request: { path, body in
+                    switch path {
+                    case "show": return Data(#"{"model_info":{}}"#.utf8)
+                    case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+                    case "chat":
+                        let rows = body?["messages"] as? [[String: String]]
+                        precondition(rows?.first?["role"] == "system")
+                        let system = rows?.first?["content"] ?? ""
+                        for guidance in ["private assistant running on the user's Mac", "before cloud services",
+                                         "TextEdit", "Numbers", "Reminders", "Calendar",
+                                         "explain or draft in chat when you cannot take an action"] {
+                            precondition(system.contains(guidance), "Missing Mac chat guidance: \(guidance)")
+                        }
+                        precondition(rows?.last == ["role": "user", "content": arguments[3]])
+                        return try JSONEncoder().encode([
+                            "message": FirstLocalChatMessage(role: "assistant", content: recorded)
+                        ])
+                    default: fatalError("Unexpected model request: \(path)")
+                    }
+                }, guardRoot: guards, python: python
+            )
+            precondition(reply.content == recorded, "The recorded reply did not reach chat.")
+        }
     }
 
     /// HEA-505: first launch, skip every connection, ask in chat, choose a calendar, approve, and get the update in that chat.
     /// The checks come from the real service (`mac_experience_driver.py`); only the model, calendar and clock are synthetic.
+    @MainActor private static func checkContactDetails(_ arguments: [String]) async throws {
+        let support = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        let guards = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[3])
+        let flag = arguments[4], prompt = arguments[5], reply = arguments[6]
+        let masked = Array(arguments[7...])
+        let defaults = UserDefaults.standard
+        defer { defaults.removeObject(forKey: flag) }
+        defaults.removeObject(forKey: flag)
+        precondition(defaults.object(forKey: flag) == nil, "The default check requires an unset preference.")
+
+        let request: OllamaService.LocalRequest = { path, _ in
+            switch path {
+            case "show": return Data(#"{"model_info":{}}"#.utf8)
+            case "status": return Data(#"{"cloud":{"disabled":true}}"#.utf8)
+            case "chat":
+                return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: reply)])
+            default: fatalError("Unexpected model request: \(path)")
+            }
+        }
+        let store = WorkspaceChats(
+            support: support,
+            reply: { try await OllamaService.localReply(
+                model: "synthetic:model", messages: $0, request: request, guardRoot: guards, python: python
+            ) },
+            guardRoot: guards, python: python, runtime: .init(enabled: { false })
+        )
+
+        func checkTurn(expected: [String], mode: String) async throws {
+            let id = store.create()!
+            store.setDraft(prompt, in: id)
+            let sent = await store.send(in: id)
+            let chat = store.chats.first { $0.id == id }!
+            precondition(sent && chat.error == nil, "Workspace send failed for \(mode).")
+            precondition(chat.messages.map(\.role) == ["user", "assistant"])
+            precondition(chat.messages.map(\.content) == expected, "Incorrect bubble content for \(mode).")
+            let reopened = try FirstLocalChatHistory.read(from: id)
+            precondition(reopened.map(\.role) == ["user", "assistant"] && reopened.map(\.content) == expected,
+                         "Saved transcript differs from the expected bubbles for \(mode).")
+        }
+
+        try await checkTurn(expected: [prompt, reply], mode: "unset preference")
+        defaults.set(false, forKey: flag)
+        try await checkTurn(expected: masked, mode: "explicit false")
+    }
+
     @MainActor private static func checkExperience(_ arguments: [String]) async throws {
         struct Reply: Decodable { let reply: String }
         let support = URL(fileURLWithPath: arguments[1], isDirectory: true), python = URL(fileURLWithPath: arguments[3])
@@ -883,7 +1247,7 @@ private struct Fixture: Decodable {
         }
         func pressUnlock() {
             // An in-process AX press invokes the SwiftUI button on the caller's thread.
-            precondition(workspaceAccessibility(pressUnlock: true).pressed, "Unlock action was unavailable")
+            precondition(workspaceAccessibility(press: "Unlock").pressed, "Unlock action was unavailable")
         }
         await assertLocked(["Hearth is locked"])
         for notice in ["Couldn’t unlock Hearth. Try again.", "Unlock cancelled. Try again when you’re ready.",
@@ -897,11 +1261,109 @@ private struct Fixture: Decodable {
         reopen(store, fixture: fixture)
     }
 
+    @MainActor private static func checkAppLockSetting(_ store: WorkspaceChats, fixture: Fixture, phase: String) async {
+        func panel() -> NSPanel {
+            let panel = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                                styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.ignoresMouseEvents = true
+            return panel
+        }
+        let settings = panel(), workspace = panel()
+        defer {
+            for window in [settings, workspace] {
+                window.orderOut(nil)
+                window.contentView = nil
+            }
+        }
+        let toggle = "Lock Hearth with Touch ID"
+        let refusals: [(AppLock.Outcome, String)] = [
+            (.failed, "Couldn’t change the app lock. Try again."),
+            (.cancelled, "App lock change cancelled."),
+            (.unavailable, "Mac authentication is unavailable. Try again."),
+        ]
+        let changesPreference = phase == "enable" || phase == "disable"
+        var outcomes = changesPreference ? refusals.map(\.0) + [.unlocked] : []
+        settings.contentView = NSHostingView(rootView: SettingsContent(
+            available: true, onboarding: false, openConnections: {}, perform: { _ in },
+            authenticate: {
+                precondition(!outcomes.isEmpty, "Unexpected Settings authentication")
+                return outcomes.removeFirst()
+            }
+        ))
+        settings.orderBack(nil)
+
+        func waitFor(_ expected: Set<String>, toggleValue: Bool? = nil) async -> Set<String> {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var state: (labels: Set<String>, pressed: Bool, toggleValue: Bool?)
+            repeat {
+                state = await Task.detached { workspaceAccessibility(toggle: toggle) }.value
+                if expected.isSubset(of: state.labels), toggleValue == nil || state.toggleValue == toggleValue {
+                    return state.labels
+                }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(expected.subtracting(state.labels).sorted()) or wrong toggle value \(String(describing: state.toggleValue)); labels \(state.labels.sorted())")
+        }
+        if phase == "flag-off" {
+            let labels = await waitFor(["Hearth settings"])
+            precondition(!labels.contains(toggle))
+            return
+        }
+
+        let startsEnabled = phase == "disable"
+        let defaults = UserDefaults.standard
+        _ = await waitFor([toggle], toggleValue: startsEnabled)
+        precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
+        let screenCenter = NotificationCenter()
+        let workspaceLabels: Set<String> = ["Chat sidebar", "Find in Chats", "Hearth, " + fixture.history.last!.content]
+        workspace.contentView = NSHostingView(rootView: MacWorkspace(store: store, authenticate: {
+            .unlocked
+        }, screenLockCenter: screenCenter))
+        workspace.orderBack(nil)
+
+        func verifyUnlocked() async {
+            let labels = await waitFor(workspaceLabels)
+            precondition(!labels.contains("Unlock"), "Workspace showed Unlock while unlocked")
+        }
+        func verifyLockedThenUnlock() async {
+            let labels = await waitFor(["Hearth is locked", "Unlock"])
+            precondition(labels.isDisjoint(with: workspaceLabels), "Locked workspace exposed chat content")
+            precondition(workspaceAccessibility(press: "Unlock").pressed, "Unlock action was unavailable")
+            await verifyUnlocked()
+        }
+
+        if startsEnabled { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+
+        if changesPreference {
+            for (_, notice) in refusals {
+                precondition(workspaceAccessibility(press: toggle, toggle: toggle).pressed, "Setting was unavailable")
+                _ = await waitFor([notice], toggleValue: startsEnabled)
+                precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled, "Refused change was saved")
+            }
+            precondition(workspaceAccessibility(press: toggle, toggle: toggle).pressed, "Setting was unavailable")
+            _ = await waitFor([toggle], toggleValue: !startsEnabled)
+            precondition(outcomes.isEmpty, "Changing Settings skipped authentication")
+            precondition(defaults.bool(forKey: AppLock.preference) != startsEnabled, "Successful change was not saved")
+        }
+
+        for (center, event) in [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
+            (screenCenter, Notification.Name("com.apple.screenIsLocked")),
+        ] {
+            center.post(name: event, object: nil)
+            if phase == "enable" { await verifyLockedThenUnlock() } else { await verifyUnlocked() }
+        }
+    }
+
     // Read this process's accessibility tree off the main thread so AppKit can serve AX requests.
-    nonisolated private static func workspaceAccessibility(pressUnlock: Bool = false) -> (labels: Set<String>, pressed: Bool) {
+    nonisolated private static func workspaceAccessibility(
+        press: String? = nil, toggle: String? = nil
+    ) -> (labels: Set<String>, pressed: Bool, toggleValue: Bool?) {
         var labels: Set<String> = []
         var pressed = false
+        var toggleValue: Bool?
         func visit(_ element: AXUIElement) {
+            guard !pressed else { return }
             func read(_ name: String) -> CFTypeRef? {
                 var value: CFTypeRef?
                 AXUIElementCopyAttributeValue(element, name as CFString, &value)
@@ -909,13 +1371,24 @@ private struct Fixture: Decodable {
             }
             let text = ["AXTitle", "AXDescription", "AXValue"].compactMap { read($0) as? String }
             labels.formUnion(text)
-            if pressUnlock, !pressed, text.contains("Unlock"), read("AXRole") as? String == "AXButton" {
+            let role = read("AXRole") as? String
+            if let toggle, text.contains(toggle), role == "AXCheckBox",
+               (read("AXEnabled") as? NSNumber)?.boolValue == true {
+                toggleValue = (read("AXValue") as? NSNumber)?.boolValue
+            }
+            if let press, text.contains(press), role == "AXButton" || role == "AXCheckBox" {
                 pressed = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+                if pressed { return }
             }
             for child in read("AXChildren") as? [AXUIElement] ?? [] { visit(child) }
         }
-        visit(AXUIElementCreateApplication(getpid()))
-        return (labels, pressed)
+        let application = AXUIElementCreateApplication(getpid())
+        if toggle != nil {
+            // Bound AX calls as well as the polling loop when AppKit is busy rebuilding a window.
+            AXUIElementSetMessagingTimeout(application, 0.25)
+        }
+        visit(application)
+        return (labels, pressed, toggleValue)
     }
 
     @MainActor private static func reopen(_ store: WorkspaceChats, fixture: Fixture) {
@@ -934,6 +1407,101 @@ private struct Fixture: Decodable {
             precondition(chat.messages.map(\.role) == ["user", "assistant"])
             precondition(chat.draft.isEmpty && chat.error == nil)
         }
+    }
+
+    @MainActor private static func checkSettingsAppearance(_ store: WorkspaceChats) async {
+        let app = NSApplication.shared
+        app.appearance = NSAppearance(named: .darkAqua)
+        precondition(app.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        app.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let suite = "hearth.settings-fixture.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let navigation = SettingsNavigation()
+        func panel<Content: View>(_ content: Content) -> NSPanel {
+            let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                                 styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.ignoresMouseEvents = true
+            window.contentView = NSHostingView(rootView: content.defaultAppStorage(defaults))
+            return window
+        }
+        let workspace = panel(MacWorkspace(store: store, navigation: navigation) { _, request in
+            precondition(!request)
+            return .pending
+        })
+        let settings = panel(SettingsContent(available: true, onboarding: false, openConnections: {
+            navigation.openConnections(available: true) { workspace.orderFront(nil) }
+        }, perform: { _ in preconditionFailure("The fixture stops before running any Settings command") }))
+        settings.orderFront(nil)
+        defer {
+            settings.close()
+            workspace.close()
+        }
+
+        func nodes(in window: NSWindow) -> [NSObject] {
+            let view = window.contentView!
+            view.layoutSubtreeIfNeeded()
+            return descendants(view)
+        }
+        func label(_ node: NSObject) -> String? {
+            attribute(node, "accessibilityLabel") as? String
+        }
+        func waitFor(_ window: NSWindow, _ expected: String) async {
+            let deadline = ContinuousClock.now + .seconds(3)
+            var labels: [String]
+            repeat {
+                labels = nodes(in: window).flatMap { node in
+                    ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                        attribute(node, $0) as? String
+                    }
+                }
+                if labels.contains(expected) { return }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            fatalError("Missing \(expected) in \(labels)")
+        }
+        func press(_ title: String) {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            guard let button = nodes(in: settings).first(where: {
+                attribute($0, "accessibilityRole") as? String == "AXButton" && label($0) == title
+            }), button.responds(to: action) else { preconditionFailure("Missing Settings button label: \(title)") }
+            _ = button.perform(action)
+        }
+        func verifyPalette(_ window: NSWindow, name: String, colors: [UInt32]) {
+            precondition(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua,
+                         "\(name) must use the light appearance")
+            let view = window.contentView!
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            var missing = Set(colors)
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let channels = [pixel.redComponent, pixel.greenComponent, pixel.blueComponent]
+                    missing = missing.filter { rgb in
+                        let expected = [rgb >> 16, (rgb >> 8) & 255, rgb & 255]
+                        // Allow for display color-space conversion when AppKit caches the view.
+                        return zip(channels, expected).contains { abs($0.0 * 255 - CGFloat($0.1)) > 6 }
+                    }
+                    if missing.isEmpty { return }
+                }
+            }
+            preconditionFailure("\(name) did not render palette colors \(missing.map { String($0, radix: 16) })")
+        }
+
+        await waitFor(settings, "Hearth settings")
+        verifyPalette(settings, name: "Settings", colors: [0xF1F1F0])
+        press("Open Connections")
+        await waitFor(workspace, "Review Privacy & Security")
+        precondition(workspace.isVisible && navigation.request == nil, "Connections did not open in the workspace")
+        verifyPalette(workspace, name: "Workspace", colors: [0xF1F1F0, 0xDADBE2])
+        press("Advanced…")
+        await waitFor(settings, "Show .env in Finder")
+        press("Back to Settings")
+        await waitFor(settings, "Hearth settings")
+        press("Uninstall options…")
+        await waitFor(settings, "Uninstall, keep my data…")
+        await waitFor(settings, "Remove everything…")
     }
 
     @MainActor private static func checkPalette() {

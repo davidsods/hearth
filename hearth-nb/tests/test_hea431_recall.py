@@ -291,6 +291,7 @@ def connected_mail(local_data):
 
 @pytest.mark.parametrize("diagnostic", ["Access not authorized for the projector", "Projector code -1743"])
 def test_mail_bridge_keeps_permission_text_inside_successful_json(connected_mail, monkeypatch, diagnostic):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv(MAIL_FLAG, "1")
     monkeypatch.setattr(mail_runtime.sys, "platform", "darwin")
     backend = mail_runtime.OsascriptMailBackend()
@@ -317,6 +318,7 @@ def test_mail_bridge_keeps_permission_text_inside_successful_json(connected_mail
     (0, '{"error": "Not authorized (-1743)"}', ""),
 ])
 def test_mail_bridge_still_reports_permission_denied(connected_mail, monkeypatch, returncode, stdout, stderr):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv(MAIL_FLAG, "1")
     monkeypatch.setattr(mail_runtime.sys, "platform", "darwin")
     set_mail_backend_for_tests(mail_runtime.OsascriptMailBackend())
@@ -329,6 +331,7 @@ def test_mail_bridge_still_reports_permission_denied(connected_mail, monkeypatch
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="JXA is available on macOS")
 def test_mail_jxa_searches_unread_message_bodies_without_accessing_content(connected_mail, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv(MAIL_FLAG, "1")
     set_mail_backend_for_tests(mail_runtime.OsascriptMailBackend())
     source = ("MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n"
@@ -457,6 +460,7 @@ def test_hearth_notes_and_chat_are_read_only_and_chat_scoped(local_data, monkeyp
 
 
 def test_indexed_files_use_current_passages_without_refresh(local_data, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv(file_index.FLAG, "1")
     folder = local_data / "indexed"
     folder.mkdir()

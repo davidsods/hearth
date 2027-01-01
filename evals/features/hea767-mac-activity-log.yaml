@@ -1,0 +1,45 @@
+# The native workspace test consumes these synthetic rows and expected spoken content.
+name: hea767-mac-activity-log
+cases:
+  - name: hea767-local-action-journal
+    inputs:
+      prompt: "Reply with exactly this sentence: Open Activity in Hearth."
+    metadata:
+      source: HEA-767
+      ci_skip_hermetic: true
+      expected_skip_reason: The native macOS workspace check opens Activity with synthetic SQLite fixtures.
+      rows:
+        - action: calendar_create
+          at: '2026-01-02T09:30:00+00:00'
+          forward: {title: Synthetic event}
+          inverse: {after: {calendar: Work}}
+        - action: send_outbound_message
+          at: '2026-01-02T08:01:00+00:00'
+          forward: {destination: demo.example, approval: always_for_this_site, summary: SYNTHETIC_MESSAGE_BODY}
+        - action: send_outbound_message
+          at: '2026-01-02T10:00:00+00:00'
+          forward: {destination: sandbox.example, approval: allow_once}
+        - action: file_organize
+          at: '2026-01-02T10:30:00+00:00'
+          forward: {}
+          inverse: {steps: [{op: move, root_path: /Synthetic, src_parts: [Archive, example.txt]}]}
+      populated:
+        - "Hearth organized files at /Synthetic/Archive/example.txt."
+        - "Jan 2, 2026 at 2:30 AM"
+        - "Approval not recorded"
+        - "Hearth sent a message to sandbox.example."
+        - "Jan 2, 2026 at 2:00 AM"
+        - "Allow once"
+        - "Hearth added a calendar event to Work."
+        - "Jan 2, 2026 at 1:30 AM"
+        - "Approval not recorded"
+        - "Hearth sent a message to demo.example."
+        - "Jan 2, 2026 at 12:01 AM"
+        - "Always for this site"
+      empty: ["Hearth hasn't done anything for you yet."]
+      unavailable: ["Activity is unavailable"]
+      hidden: ["SYNTHETIC_MESSAGE_BODY"]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Open Activity in Hearth."

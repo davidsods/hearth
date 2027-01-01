@@ -17,6 +17,11 @@ final class WorkspaceChats {
         let sources: [FirstLaunchConnection]
     }
 
+    struct StreamedReply: Identifiable {
+        let id = UUID()
+        var text = ""
+    }
+
     struct Chat: Identifiable {
         let id: URL
         var messages: [FirstLocalChatMessage] = []
@@ -27,7 +32,10 @@ final class WorkspaceChats {
         fileprivate(set) var attachmentReplies: [Int: String] = [:]
         fileprivate(set) var connectionOffer: ConnectionOffer?
         var pendingMessage: String?
+        fileprivate(set) var streamedReply: StreamedReply?
+        fileprivate(set) var stoppedReplies: [Int: [StreamedReply]] = [:]
         var sending = false
+        fileprivate(set) var stopped = false
         fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
         fileprivate var allowsStop = false
         var pendingText: Task<FirstLocalChatMessage, Error>? { allowsStop ? activeReply?.task : nil }
@@ -57,28 +65,36 @@ final class WorkspaceChats {
 
     struct Target: Equatable { let chat: URL; let update: String }
     typealias Reply = ([FirstLocalChatMessage]) async throws -> FirstLocalChatMessage
+    typealias DisplayChunk = @MainActor (String) -> Void
+    typealias SyntheticReply = @MainActor ([FirstLocalChatMessage], @escaping DisplayChunk) async throws -> Void
     let support: URL
     private let reply: Reply
+    private let syntheticReply: SyntheticReply?
     private let guardRoot: URL?
     private let python: URL
     private let runtime: MacChecks.Runtime
+    private let vault: KeychainVault
     private var loaded = false
     private var quitting = false
     private(set) var chats: [Chat] = []
     static let archiveFlag = "hearth.macChatArchive.enabled"
     let archiveEnabled = UserDefaults.standard.bool(forKey: archiveFlag)
-    private let pendingMessageEnabled = UserDefaults.standard.bool(forKey: "hearth.macChatPendingMessage.enabled")
+    private static let pendingMessageFlag = "hearth.macChatPendingMessage.enabled"
+    private let pendingMessageEnabled = UserDefaults.standard.object(forKey: pendingMessageFlag) == nil
+        || UserDefaults.standard.bool(forKey: pendingMessageFlag)
     static let stopReplyFlag = "hearth.macChatStopReply.enabled"
-    let stopReplyEnabled = UserDefaults.standard.bool(forKey: stopReplyFlag)
+    let stopReplyEnabled = UserDefaults.standard.object(forKey: stopReplyFlag) == nil
+        || UserDefaults.standard.bool(forKey: stopReplyFlag)
     static let attachmentsFlag = "hearth.macChatAttachments.enabled"
     let attachmentsEnabled = UserDefaults.standard.bool(forKey: attachmentsFlag)
     var activeChats: [Chat] { archiveEnabled ? chats.filter { !$0.archived } : chats }
     var archivedChats: [Chat] { archiveEnabled ? chats.filter(\.archived) : [] }
     private var listError: String?
+    private var migrationError: String?
     private var creationError: String?
     private var archiveError: String?
     var error: String? {
-        let errors = [archiveError, creationError, listError].compactMap { $0 }
+        let errors = [archiveError, creationError, listError, migrationError].compactMap { $0 }
         return errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
     private(set) var checks: [String: MacChecks.Check] = [:]
@@ -91,13 +107,17 @@ final class WorkspaceChats {
     init(
         support: URL = HearthPaths.shared.appSupportDirectory,
         reply: @escaping Reply = WorkspaceChats.localReply,
+        syntheticReply: SyntheticReply? = nil,
         guardRoot: URL? = OllamaService.chatGuardRoot,
         python: URL = OllamaService.chatGuardPython,
-        runtime: MacChecks.Runtime = .init()
+        runtime: MacChecks.Runtime = .init(),
+        vault: KeychainVault = .init()
     ) {
         self.support = support
         self.runtime = runtime
+        self.vault = vault
         self.reply = reply
+        self.syntheticReply = syntheticReply
         self.guardRoot = guardRoot
         self.python = python
     }
@@ -132,7 +152,7 @@ final class WorkspaceChats {
         load()
         let id = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
-            try FirstLocalChatHistory.write([], to: id)
+            try FirstLocalChatHistory.write([], to: id, vault: vault)
             chats.append(Chat(id: id))
             creationError = nil
             return id
@@ -205,13 +225,19 @@ final class WorkspaceChats {
     func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
         guard let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].pendingText == task else { return }
+        let hasVisibleReply = chats[index].streamedReply?.text.isEmpty == false
         cancelReply(at: index)
+        chats[index].stopped = !hasVisibleReply
     }
 
     private func cancelReply(at index: Int) {
         guard let pending = chats[index].activeReply else { return }
         chats[index].activeReply = nil
         chats[index].allowsStop = false
+        if let preview = chats[index].streamedReply, !preview.text.isEmpty {
+            chats[index].stoppedReplies[chats[index].messages.count, default: []].append(preview)
+        }
+        chats[index].streamedReply = nil
         chats[index].pendingMessage = nil
         if chats[index].draft.isEmpty { chats[index].draft = pending.draft }
         chats[index].sending = false
@@ -248,11 +274,19 @@ final class WorkspaceChats {
             let scope = ConnectionScopes.load(in: support)
             return (true, [scope.email == nil ? .email : nil, scope.calendar == nil ? .calendar : nil].compactMap { $0 })
         }
-        // ponytail: recognize explicit read requests only. Broader intent belongs in the chat router.
-        let source = #"(?:my |the )?(?:e-?mails?|mail|calendar|files?)\b"#
-        let prefix = #"^(?:please )?(?:(?:can|could|would) you )?(?:read|check|search(?: through)?|look (?:at|through)|show(?: me)?|review|summarize) "#
-        let separator = #"(?: *, *(?:and )?| and )"#
-        guard let range = text.range(of: prefix + source + "(?:" + separator + source + ")*",
+        // ponytail: match read requests and attention questions with named sources.
+        let source = #"(?:e-?mails?|mail|calendar|files?)\b"#
+        let read = #"^(?:please )?(?:(?:can|could|would) you )?(?:read|check|search(?: through)?|look (?:at|through)|show(?: me)?|review|summarize) "#
+        let attention = #"what needs (?:my )?attention"#
+        let urgency = #"(?:(?:is there )?anything|what(?:'s|’s| is)) (?:urgent|important)"#
+        let timeframe = #"(?: (?:today|tomorrow|this week))?"#
+        let location = #"(?:in|on|from|across) "#
+        let questionPrefix = "^(?:" + attention + "|" + urgency + ")" + timeframe + " " + location + "my "
+        let separator = #"(?: *, *(?:(?:and|or) )?| (?:and|or) )"#
+        let firstSource = "(?:" + read + #"(?:my |the )?|"# + questionPrefix + ")"
+        let sourceList = firstSource + #"(?:personal |local )?"# + source
+            + "(?:" + separator + "(?:" + location + #")?(?:my |the )?(?:personal |local )?"# + source + ")*"
+        guard let range = text.range(of: sourceList,
                                      options: .regularExpression) else { return (false, []) }
         let words = Set(text[range].split(whereSeparator: { !$0.isLetter && $0 != "-" }).map(String.init))
         let scope = ConnectionScopes.load(in: support)
@@ -276,6 +310,7 @@ final class WorkspaceChats {
             ? missingSources(for: question) : (weekly: false, sources: [])
         let showPendingMessage = attachment == nil && pendingMessageEnabled && need.sources.isEmpty
         chats[index].sending = true
+        chats[index].stopped = false
         chats[index].error = nil
         chats[index].attachmentIssue = nil
         chats[index].sendIssue = nil
@@ -316,7 +351,12 @@ final class WorkspaceChats {
                 }
                 try Task.checkCancellation()
                 chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
-                let result = try await reply(messages)
+                let result: FirstLocalChatMessage
+                if attachment == nil, !checksEnabledAtSend, let syntheticReply {
+                    result = try await receiveSyntheticReply(syntheticReply, messages: messages, at: index)
+                } else {
+                    result = try await reply(messages)
+                }
                 try Task.checkCancellation()
                 // A local reply supersedes setup advice, never another chat’s pending draft.
                 for other in chats.indices where other != index && chats[other].attachment == nil
@@ -360,8 +400,28 @@ final class WorkspaceChats {
             chats[index].sendIssue = error is OllamaService.UnverifiedRuntime ? .localCheck : .unfinished
         }
         chats[index].activeReply = nil
+        chats[index].streamedReply = nil
         chats[index].sending = false
         return true
+    }
+
+    // Only synthetic fixtures provide display-ready chunks. Production uses the guarded complete reply above.
+    private func receiveSyntheticReply(_ source: SyntheticReply, messages: [FirstLocalChatMessage],
+                                       at index: Int) async throws -> FirstLocalChatMessage {
+        let preview = StreamedReply()
+        chats[index].streamedReply = preview
+        var acceptingChunks = true
+        defer { acceptingChunks = false }
+        try await source(messages) { [weak self] chunk in
+            guard acceptingChunks, let self, self.chats[index].streamedReply?.id == preview.id else { return }
+            self.chats[index].streamedReply?.text += chunk
+        }
+        try Task.checkCancellation()
+        guard let text = chats[index].streamedReply?.text,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return .init(role: "assistant", content: text)
     }
 
     private func saveTurn(user: String, reply: FirstLocalChatMessage, at index: Int) async throws {
@@ -371,9 +431,11 @@ final class WorkspaceChats {
         let id = chats[index].id
         let savedReply = safe == "[send request redacted]"
             ? FirstLocalChatMessage(role: reply.role, content: "[send approval prompt redacted]") : reply
-        let messages = try FirstLocalChatHistory.read(from: id) + [.init(role: "user", content: safe), savedReply]
-        try FirstLocalChatHistory.write(messages, to: id)
+        let messages = try FirstLocalChatHistory.read(from: id, vault: vault) + [.init(role: "user", content: safe), savedReply]
+        try FirstLocalChatHistory.write(messages, to: id, vault: vault)
+        chats[index].stoppedReplies.removeValue(forKey: chats[index].messages.count)
         chats[index].messages = messages
+        chats[index].streamedReply = nil
     }
 
     /// A button on the check card. It names the action itself, so the model never decides an approval.
@@ -381,6 +443,7 @@ final class WorkspaceChats {
         guard !quitting, checksEnabled, let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].readable, !chats[index].sending else { return }
         chats[index].sending = true
+        chats[index].stopped = false
         chats[index].error = nil
         defer { chats[index].sending = false }
 
@@ -483,13 +546,13 @@ final class WorkspaceChats {
         checksRunning = checks.isEmpty ? true : await runtime.running()
         for update in latest.updates {
             guard let index = chats.firstIndex(where: { key($0.id) == update.chat }) else { continue }
-            guard chats[index].readable, let saved = try? FirstLocalChatHistory.read(from: chats[index].id) else {
+            guard chats[index].readable, let saved = try? FirstLocalChatHistory.read(from: chats[index].id, vault: vault) else {
                 MacDelivery.record(.chat, .failed, reason: .chatUnreadable, run: update.run, in: support)
                 continue
             }
             guard !saved.contains(where: { $0.update == update.id }) else { continue }
             let messages = saved + [.init(role: "assistant", content: update.text, update: update.id)]
-            guard (try? FirstLocalChatHistory.write(messages, to: chats[index].id)) != nil else {
+            guard (try? FirstLocalChatHistory.write(messages, to: chats[index].id, vault: vault)) != nil else {
                 MacDelivery.record(.chat, .failed, reason: .writeFailed, run: update.run, in: support)
                 continue
             }
@@ -507,7 +570,13 @@ final class WorkspaceChats {
 
     private func read(_ id: URL, draft: String) -> Chat {
         let archived = FileManager.default.fileExists(atPath: archiveMarker(in: id).path)
-        do { return Chat(id: id, messages: try FirstLocalChatHistory.read(from: id), draft: draft, archived: archived) }
+        do {
+            let history = try FirstLocalChatHistory.readForWorkspace(from: id, vault: vault)
+            if history.migrationFailed {
+                migrationError = "Hearth couldn’t encrypt some saved chats. Their originals are still available. Reopen Hearth to try again."
+            }
+            return Chat(id: id, messages: history.messages, draft: draft, archived: archived)
+        }
         catch { return Chat(id: id, draft: draft, error: "Hearth couldn’t read this chat.", readable: false, archived: archived) }
     }
 

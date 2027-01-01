@@ -29,6 +29,7 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
+    monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(allowed))
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda term, root: [])
     return allowed

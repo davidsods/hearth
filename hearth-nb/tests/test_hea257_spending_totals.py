@@ -24,8 +24,8 @@ _BY_NAME = {c["name"]: c for c in _CASES}
 
 @pytest.fixture(autouse=True)
 def _receipt_fixture_date(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The fixed receipts use 2026 for "this year" and November for "last month".
-    monkeypatch.setattr(st, "_today_utc", lambda: date(2026, 12, 31))
+    # Keep the December receipts in "this year" and November in "last month".
+    monkeypatch.setattr(st, "_today_utc", lambda: date(2026, 12, 15))
 
 
 @pytest.fixture(autouse=True)

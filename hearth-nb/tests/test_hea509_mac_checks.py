@@ -282,17 +282,22 @@ def _cli_env() -> dict:
     return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")]))}
 
 
-def test_command_is_off_by_default(tmp_path, monkeypatch):
+def test_command_honors_explicit_off(tmp_path, monkeypatch):
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("HEARTH_NB_MAC_CHECKS_ENABLED", raising=False)
+    # HEA-775 enables an unset flag. An explicit off must still refuse the command.
+    monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", "0")
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input="{}", capture_output=True, text=True, timeout=60, env=_cli_env())
     assert result.returncode and "Checks are off." in result.stderr
     assert not list(tmp_path.iterdir())
 
 
-def test_command_answers_in_json(mac, monkeypatch):
+@pytest.mark.parametrize("flag_value", [None, "1"], ids=["unset", "explicit-on"])
+def test_command_answers_in_json(mac, monkeypatch, flag_value):
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-    monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", "1")
+    if flag_value is None:
+        monkeypatch.delenv("HEARTH_NB_MAC_CHECKS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("HEARTH_NB_MAC_CHECKS_ENABLED", flag_value)
     result = subprocess.run([sys.executable, "-m", "hearth_nb", "mac-check"], input=json.dumps({"chat": "a", "action": "pause"}),
                             capture_output=True, text=True, timeout=60, env=_cli_env())
     assert "no check in this chat" in json.loads(result.stdout.splitlines()[-1])["reply"], result.stderr
@@ -358,3 +363,31 @@ def test_declined_invitation_is_not_the_first_meeting(mac, second, updates):
     assert mac.tick("2030-01-07T19:01") == updates
     assert mac.tick("2030-01-07T19:31") == updates  # repeated ticks never add a second update
     assert [u["chat"] for u in mac.shown()["updates"]] == ["a"] * len(updates)
+
+
+@pytest.mark.parametrize(("now", "first"), [
+    ("2030-01-07T08:59:59", "2030-01-07"),
+    ("2030-01-07T09:00:00", "2030-01-08"),
+    ("2030-01-11T09:30:00", "2030-01-14"),
+    ("2030-01-12T08:00:00", "2030-01-14"),
+])
+def test_weekday_first_slot(now, first):
+    assert mc.next_weekday_slot(datetime.fromisoformat(now).replace(tzinfo=NY), "09:00") == first
+
+
+@pytest.mark.parametrize(("now", "next_day", "due", "advanced"), [
+    ("2030-01-08T08:59:59", "2030-01-08", None, None),
+    ("2030-01-08T09:00:00", "2030-01-08", "2030-01-08", "2030-01-09"),
+    ("2030-01-11T10:00:00", "2030-01-11", "2030-01-11", "2030-01-14"),
+    ("2030-01-12T10:00:00", "2030-01-11", None, None),
+    ("2030-01-14T08:59:59", "2030-01-11", None, None),
+    ("2030-01-14T09:00:00", "2030-01-11", "2030-01-14", "2030-01-15"),
+    ("2030-01-09T10:00:00", "2030-01-08", "2030-01-09", "2030-01-10"),
+])
+def test_weekday_due_boundary_missed_days_and_repeat(now, next_day, due, advanced):
+    moment = datetime.fromisoformat(now).replace(tzinfo=NY)
+    assert mc.weekday_due(moment, "09:00", next_day) == due
+    if due is not None:
+        next_day = mc.next_weekday_slot(moment, "09:00")
+        assert next_day == advanced
+        assert mc.weekday_due(moment, "09:00", next_day) is None

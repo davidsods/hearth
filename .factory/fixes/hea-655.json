@@ -1,0 +1,99 @@
+{
+  "accounting_since": "2026-12-29T16:37:39.174775+00:00",
+  "base": "9437ba22a08813b7346083007b240abbd1259cc3",
+  "branch": "fix/hea-655",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c2aa-5088-7383-b036-8f19c9516069",
+    "head": null,
+    "start": "c83031e838882a80803e0721ab55aaefbb6b6ac1"
+  },
+  "done_when": "Behind a default-off HEA-655 flag, an interactive browser turn that explicitly asks to open a page or fill a form at one unambiguous user-supplied web address invokes the registered browser_open tool once as its first tool call. Reuse existing address and intent checks, skip the automatic open if navigation already ran or existing restrictions apply, and leave form edits to the existing browser flow. Extend the unopened-page reply guard so claims that a site does not exist or did not load become an honest statement that Hearth did not open it when there is no page-tool evidence. Search results alone do not count as page-tool evidence. Keep payment, submission, and approval rules intact. Use only synthetic fixtures and hea655- case IDs. Verify the first tool call and exact target for five varied form requests in all five runs per request. Replay both unsupported failure claims with zero page calls and check that a real recorded failure still reports its reason. Regenerate docs/flags.md with scripts/gen-flags-table.py and keep non-test changes within 400 lines. Change only: hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py, hearth-nb/src/hearth_nb/web_turn_reply.py, hearth-nb/src/hearth_nb/flags.py, evals/features/hea655-try-site-before-failure.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea655-try-site-before-failure.yaml naming HEA-655 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py",
+      "file": "hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py",
+      "gain": 1,
+      "harm": 1,
+      "line": 13,
+      "outcome": "lived with",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Unrelated import reordering in agent_loop.py and web_turn_reply.py",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "866302795ba4f10f739d20aaa4b7999352c396e5a1b2b9b4a16295daa7a41614",
+    "changed": "06fde057223ee7441391e736ceaa8a31a71fdee05133a0ce4e10d9b045a10426",
+    "commit": "dc90d8e7b253a83bed8370c78730700b44b09c5c",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 1, Work 1, Harm 1\nRaise: Simplicity. The diff reorders and re-wraps many existing imports in agent_loop.py (for example, the nanobot imports and the browser.flags and takeover imports). It also moves `ToolResultRecord` and `urls_from_user_text` in web_turn_reply.py. The task says \"No refactors\", and these lines add review noise. They also hide the real change, which is the new imports. Revert the churn and keep only the added imports. Case: rare - cosmetic, no behaviour change.",
+        "file": "hearth-nb/src/hearth_nb/turn/handlers/agent_loop.py",
+        "gain": 1,
+        "harm": 1,
+        "line": 13,
+        "priority": "P3",
+        "title": "Unrelated import reordering in agent_loop.py and web_turn_reply.py",
+        "work": 1
+      }
+    ],
+    "id": "b3065e76-0849-4ff3-814e-5c9ce0eab069",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "1263f214bf3721d759195194c859bda28bb02a5499e2faaa5700b4b1e6426d02",
+      "product": "2eb8a7dcd0e93cc6acca89dc83a5ae9324344bb4b7bf1a72fd55100434c6f57b",
+      "proof": "1676fca9a09a086b6b1abc112b906a182a30f5df4cee4d13abca108de56e3fcc",
+      "requirements": "f9c27493d292e5d94c3a09f5fedabbd7ef7f90b3c053af9bb0e00c4eb626fe2d",
+      "review_level": "P1",
+      "tests_workflows": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 2,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T16:37:39.159598+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T16:37:49.992918+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T16:43:37.629707+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T16:50:55.333385+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "f40dfd0c6d21e535827c794aceafb6d44bef7c9c",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-655 slice: Asked to fill in a form on a named site, Hearth sometimes says the site doesn't exist without trying it",
+  "worker": "codex"
+}
