@@ -1085,12 +1085,13 @@ struct AppLockSettingsCheck {
         defer { settings.orderOut(nil) }
 
         if phase == "flag-off" {
-            let visible = await waitFor(["Hearth settings"], in: settings)
-            precondition(!visible.contains(toggle))
+            let visible = await waitFor(["Hearth settings", "Uninstall options…"], in: settings)
+            precondition(!visible.contains(toggle), "Touch ID switch visible with its flag off")
+            precondition(!visible.contains("Passwords…"), "Passwords visible with its flag off")
             return
         }
         let startsEnabled = phase == "disable"
-        _ = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        _ = await waitFor([toggle, "Passwords…"], in: settings, toggle: startsEnabled)
         precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
 
         let store = makeStore(support)
@@ -1249,12 +1250,19 @@ def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, 
 @pytest.mark.timeout(325)
 def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(app_lock_driver, tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
+    run_app_lock_settings_journey(app_lock_driver, tmp_path, case, explicit_enable=True)
+
+
+def run_app_lock_settings_journey(app_lock_driver, tmp_path, case, *, explicit_enable):
     prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
     history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
     support = tmp_path / "profile"
     support.mkdir()
     (support / "local-chat-v3.json").write_text(json.dumps(history))
     executable = copy_app_lock_driver(app_lock_driver, tmp_path)
+    flags = ["-" + case["metadata"]["flag"], "YES",
+             "-hearth.passwordStore.settings.enabled", "YES"] if explicit_enable else []
     for phase in ("flag-off", "enable", "disable", "disabled"):
-        flags = [] if phase == "flag-off" else ["-" + case["metadata"]["flag"], "YES"]
-        run_app_lock_driver(executable, tmp_path, phase, support, reply, *flags)
+        phase_flags = ["-" + case["metadata"]["flag"], "NO",
+                       "-hearth.passwordStore.settings.enabled", "NO"] if phase == "flag-off" else flags
+        run_app_lock_driver(executable, tmp_path, phase, support, reply, *phase_flags)
