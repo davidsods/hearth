@@ -136,14 +136,14 @@ def test_read_results(enabled, monkeypatch, response, expected):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Exercises the macOS Notes bridge")
-def test_default_note_reads_handle_denial_and_opt_out(monkeypatch):
+def test_default_note_reads_handle_denial_and_opt_out(connected_notes, monkeypatch):
     monkeypatch.delenv(notes.FLAG, raising=False)
     note_id = "fixture-trail"
     body = "Pack binoculars for the ridge."
     denied = False
 
     def run(command, **kwargs):
-        assert command[:4] == ["/usr/bin/osascript", "-l", "JavaScript", "-e"]
+        assert command[:5] == ["/usr/bin/osascript", "-l", "JavaScript", "-e", notes._SCRIPT]
         assert json.loads(command[-1]) == {"id": note_id}
         if denied:
             return subprocess.CompletedProcess(command, 1, stdout="", stderr="(-1743)")

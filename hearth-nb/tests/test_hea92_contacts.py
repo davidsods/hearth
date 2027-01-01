@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -93,7 +94,12 @@ def test_permission_denied_message() -> None:
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Exercises the macOS Contacts bridge")
-def test_platform_permission_denied_without_retrying_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_platform_permission_denied_without_retrying_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    (tmp_path / "connection-scopes.json").write_text('{"contacts": true}')
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+
     def authorization_status(entity: int) -> int:
         assert entity == 0
         return 2  # CNAuthorizationStatusDenied
