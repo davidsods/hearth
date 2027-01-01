@@ -2,7 +2,7 @@
 
 import asyncio
 
-from hearth_nb_dev.eval.browser_evaluators import probe_browser_outbound_requests
+from hearth_nb_dev.eval.browser_route_fixture import probe_browser_outbound_requests
 
 
 def test_records_only_allowed_outbound_navigation_hops_before_fetch():
