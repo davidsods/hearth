@@ -2,6 +2,13 @@
   "accounting_since": "2027-01-01T13:32:52.796632+00:00",
   "base": "09597adbb625a5c7c5f6367123a8a2ca8f3c123e",
   "branch": "fix/hea-841",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2d174-358b-77e1-a8f9-43dd3939d1f6",
+    "head": null,
+    "start": "47b69976a3a9d70a83b21c6f264ce31cee7417c3"
+  },
   "done_when": "Add an opt-in Mac chat eval fixture that switches the selected account during a synthetic Mail search while keeping the mailbox path identical. The fake backend returns a matching synthetic row, and the new HEA-841 case requires mail_search and the exact Connections mailbox denial. Keep production code and feature defaults unchanged. On main containing the merged slice, record passing focused pytest and a 5/5 run of the new case with feature_eval_run.py and local qwen4:35b-a3b. Use synthetic data throughout. Change only: hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea841-mac-mailbox-scope.yaml. Add a NEW eval case at evals/features/hea841-mac-mailbox-scope.yaml naming HEA-841. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
   "fix_kind": "mechanical",
   "fix_kind_explicit": false,
