@@ -40,6 +40,8 @@ struct HearthSettingsView: View {
 }
 
 struct SettingsContent: View {
+    static let deleteAllDataFlag = "hearth.deleteAllData.settings.enabled"
+
     let available: Bool
     let onboarding: Bool
     let openConnections: () -> Void
@@ -48,9 +50,15 @@ struct SettingsContent: View {
     var authenticate: AppLock.Authenticate = {
         await AppLock.authenticate(reason: "Change your Hearth app lock setting")
     }
+    var reset: (@MainActor () -> Void)? = nil
+    var authenticateReset: AppLock.Authenticate = {
+        await AppLock.authenticate(reason: "Delete all Hearth data from this Mac")
+    }
+    @AppStorage(Self.deleteAllDataFlag) private var deleteAllDataEnabled = false
     @AppStorage(AppLock.flag) private var appLockEnabled = false
     @AppStorage(AppLock.preference) private var lockOnLaunch = false
     @AppStorage("hearth.passwordStore.settings.enabled") private var passwordStoreEnabled = false
+    @State private var showDeleteConfirmation = false
     @State private var showPasswords = false
     @State private var page: StatusMenuCommand.Location = .menu
     @State private var authenticating = false
@@ -58,7 +66,11 @@ struct SettingsContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if passwordStoreEnabled && showPasswords {
+            if showDeleteConfirmation, deleteAllDataEnabled, let reset {
+                DeleteHearthDataConfirmation(authenticate: authenticateReset, reset: reset) {
+                    showDeleteConfirmation = false
+                }
+            } else if passwordStoreEnabled && showPasswords {
                 Button("Back to Settings") { showPasswords = false }
                 PasswordSettings(vault: passwordVault)
             } else {
@@ -78,6 +90,7 @@ struct SettingsContent: View {
         .onDisappear {
             page = .menu
             showPasswords = false
+            showDeleteConfirmation = false
         }
     }
 
@@ -118,6 +131,10 @@ struct SettingsContent: View {
                 .foregroundStyle(.secondary)
             Divider()
             Button("Uninstall options…") { page = .uninstall }
+            if deleteAllDataEnabled, reset != nil {
+                Divider()
+                Button("Delete all Hearth data…", role: .destructive) { showDeleteConfirmation = true }
+            }
             if passwordStoreEnabled {
                 Divider()
                 Button("Passwords…") { showPasswords = true }
@@ -161,6 +178,70 @@ struct SettingsContent: View {
             case .unavailable:
                 lockNotice = "Mac authentication is unavailable. Try again."
             }
+        }
+    }
+}
+
+private struct DeleteHearthDataConfirmation: View {
+    let authenticate: AppLock.Authenticate
+    let reset: @MainActor () -> Void
+    let dismiss: () -> Void
+    @FocusState private var confirmationFocused: Bool
+    @State private var confirmation = ""
+    @State private var attempt: Task<Void, Never>?
+    @State private var notice: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Delete all Hearth data?")
+                .font(.title2)
+                .accessibilityAddTraits(.isHeader)
+            Text("This permanently deletes Hearth’s local chats, memory, checks, logs, settings and stored credentials from this Mac.")
+            Text("Connected services themselves are unaffected.")
+            Text("Type DELETE, then confirm with Touch ID or your Mac password.")
+            TextField("Confirmation", text: $confirmation, prompt: Text("DELETE"))
+                .focused($confirmationFocused)
+                .disabled(attempt != nil)
+            if let notice {
+                Text(notice)
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) {
+                    attempt?.cancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Delete all Hearth data", role: .destructive, action: confirm)
+                    .disabled(confirmation != "DELETE" || attempt != nil)
+            }
+        }
+        .onAppear { confirmationFocused = true }
+        .onDisappear { attempt?.cancel() }
+    }
+
+    private func confirm() {
+        guard confirmation == "DELETE", attempt == nil else { return }
+        notice = "Waiting for Mac authentication…"
+        attempt = Task {
+            let outcome = await authenticate()
+            guard !Task.isCancelled else { return }
+            switch outcome {
+            case .unlocked:
+                dismiss()
+                reset()
+                return
+            case .failed:
+                notice = "Mac authentication failed. Try again."
+            case .cancelled:
+                notice = "Mac authentication was cancelled."
+            case .unavailable:
+                notice = "Mac authentication is unavailable. Try again."
+            }
+            attempt = nil
+            confirmationFocused = true
         }
     }
 }

@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from test_hea770_delete_confirmation import check_delete_confirmation
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "HearthApp"
 PROJECT = APP / "Hearth.xcodeproj"
@@ -23,7 +25,7 @@ requires_swift = pytest.mark.skipif(
 )
 
 
-def build_workspace(driver, binary, modules):
+def build_workspace(driver, binary, modules, *, timeout=180):
     project_file = PROJECT / "project.pbxproj"
     source_phases = project_file.read_text().split("/* Begin PBXSourcesBuildPhase section */")[1]
     source_names = set(source_phases.split("/* End PBXSourcesBuildPhase section */")[0].split())
@@ -33,11 +35,16 @@ def build_workspace(driver, binary, modules):
         str(driver),
         *(str(path) for path in sorted((APP / "Hearth").glob("*.swift"))
           if path.name in source_names and path.name != "HearthApp.swift"),
-    ], check=True, timeout=180)
+    ], check=True, timeout=timeout)
 
 
 @pytest.fixture(scope="module")
-def workspace_host(tmp_path_factory):
+def workspace_guards(tmp_path_factory):
+    return stage_workspace_guards(tmp_path_factory.mktemp("workspace-guards"))
+
+
+@pytest.fixture(scope="module")
+def workspace_host(tmp_path_factory, workspace_guards):
     tmp_path = tmp_path_factory.mktemp("workspace-host")
     app = tmp_path / "HearthWorkspaceFixture.app"
     binary = app / "Contents/MacOS/HearthWorkspaceFixture"
@@ -60,7 +67,7 @@ def workspace_host(tmp_path_factory):
     assert source.count(appkit_modes) == 1
     driver.write_text(source.replace(appkit_modes, 'if ["sidebar-icon", "reopen", "connect-offer",'))
     build_workspace(driver, binary, tmp_path / "modules")
-    return app, binary, stage_workspace_guards(tmp_path)
+    return app, binary, workspace_guards
 
 
 def stage_workspace_guards(tmp_path):
@@ -138,6 +145,16 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
         str(binary), "recovery", str(fixture), str(tmp_path / "profile"), str(guards), sys.executable,
     ], check=True, timeout=30, env={"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
                                    "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
+
+
+@requires_swift
+@pytest.mark.timeout(405)  # Allow the cold Swift build and native confirmation check.
+def test_hea770_delete_all_data_confirmation(tmp_path):
+    """Drive the native Settings confirmation with an isolated reset target."""
+    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+    binary = tmp_path / "delete-confirmation"
+    build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules", timeout=360)
+    check_delete_confirmation(binary, dataset, tmp_path)
 
 
 @requires_swift
@@ -452,6 +469,117 @@ import Foundation
         subprocess.run([str(binary), operation, str(support), prompt, reply, *flags],
                        check=True, timeout=10, env=env)
     assert history.read_bytes() == original
+
+
+@requires_swift
+@pytest.mark.timeout(225)
+def test_hea674_chat_titles_rename_search_and_reopen(workspace_guards, tmp_path):
+    dataset = ROOT / "evals/features/hea674-mac-chat-readable-titles.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    support = tmp_path / "profile"
+    other = support / "workspace-chats" / str(uuid.uuid4())
+    other.mkdir(parents=True)
+    histories = {}
+    for folder, prompt in [(support, case["inputs"]["prompt"]), (other, metadata["other_prompt"])]:
+        path = folder / "local-chat-v3.json"
+        original = json.dumps([
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": metadata["mock_reply"]},
+        ]).encode()
+        path.write_bytes(original)
+        histories[path] = original
+
+    driver = tmp_path / "ReadableTitles.swift"
+    driver.write_text("""
+import Foundation
+
+@main struct ReadableTitles {
+    @MainActor static func main() async throws {
+        let args = CommandLine.arguments
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        let operation = args[5]
+        let guards = operation == "redaction-failure" ? nil : URL(fileURLWithPath: args[2])
+        let store = WorkspaceChats(support: support, reply: { _ in
+            fatalError("Chat titles must not need a model")
+        }, guardRoot: guards, python: URL(fileURLWithPath: args[3]),
+            runtime: .init(enabled: { false }))
+        store.load()
+        let chat = store.activeChats[1].id
+        let name = args[6], query = args[7], entered = args[8]
+        func hits() -> [MacWorkspace.SearchHit] {
+            MacWorkspace.SearchHit.matches(query, in: MacWorkspace.SavedTranscript.readable(in: store.chats))
+        }
+        switch operation {
+        case "flag-off":
+            precondition(store.activeChats.map(\\.title) == store.activeChats.map {
+                String($0.messages[0].content.prefix(48))
+            })
+            await store.rename(entered, in: chat)
+            precondition(hits().isEmpty)
+            return
+        case "rename":
+            precondition(store.activeChats.map(\\.title) == [args[4], "…"],
+                         "Automatic titles should end at a whole word")
+            precondition(hits().isEmpty, "Fixture must match only the saved name")
+            await store.rename(entered, in: chat)
+            precondition(store.error == nil)
+        case "blank":
+            await store.rename("   ", in: chat)
+            precondition(store.error == "Enter a name for this chat.")
+        case "redaction-failure":
+            await store.rename("Replacement", in: chat)
+            precondition(store.error == "Hearth couldn’t check the chat name for credentials. Try again.")
+        case "save-failure":
+            await store.rename("Replacement", in: chat)
+            precondition(store.error == "Hearth couldn’t save the chat name. Try again.")
+        case "reopen":
+            break
+        default:
+            fatalError("Unexpected operation")
+        }
+
+        precondition(store.activeChats.map(\\.title) == [args[4], name],
+                     "The legacy title and the saved name must both be visible")
+        let matches = hits()
+        precondition(matches.count == 1 && matches[0].title == name && matches[0].isTitleMatch)
+        precondition(matches[0].id.chat == chat && matches[0].isCurrent(in: store.chats),
+                     "The name-only result must open the renamed chat")
+    }
+}
+""")
+    binary = tmp_path / "ReadableTitles"
+    build_workspace(driver, binary, tmp_path / "modules")
+    env = dict(os.environ, HOME=str(tmp_path), CFFIXED_USER_HOME=str(tmp_path),
+               TMPDIR=str(tmp_path))
+    title_file = other / "workspace-title.json"
+
+    def run(operation):
+        flags = [] if operation == "flag-off" else [f"-{metadata['flag']}", "YES"]
+        subprocess.run([
+            str(binary), str(support), str(workspace_guards), sys.executable, metadata["automatic_title"],
+            operation, metadata["saved_title"], metadata["search_query"], metadata["rename_input"],
+            *flags,
+        ], check=True, timeout=10, env=env)
+        assert {path: path.read_bytes() for path in histories} == histories
+
+    run("flag-off")
+    assert not title_file.exists()
+    run("rename")
+    saved = title_file.read_bytes()
+    assert json.loads(saved) == metadata["saved_title"]
+    run("flag-off")
+    run("blank")
+    assert title_file.read_bytes() == saved
+    run("redaction-failure")
+    assert title_file.read_bytes() == saved
+    other.chmod(0o500)
+    try:
+        run("save-failure")
+    finally:
+        other.chmod(0o700)
+    assert title_file.read_bytes() == saved
+    run("reopen")
 
 
 @requires_swift

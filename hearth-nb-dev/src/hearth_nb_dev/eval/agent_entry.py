@@ -831,6 +831,64 @@ async def _run_stop_all_browser_prefetch(prompt: str, data_dir: Path) -> str:
     return "Stop All interrupted browser prefetch and closed the page."
 
 
+def _run_office_slides_scenario(directory: Path, scenario: dict[str, Any]) -> str:
+    from unittest.mock import patch
+
+    from pptx import Presentation
+
+    from hearth_nb.approvals import ApprovalGate
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.tools.office_slides import OfficeSlides
+
+    folder = directory.resolve() / "presentations"
+    folder.mkdir()
+    with patch.dict(os.environ, {"HEARTH_NB_CONNECTION_SCOPES": "0"}):
+        gate = ApprovalGate(ApprovalsStore.open(db_path=directory / "hearth.db"))
+        backend = OfficeSlides(gate, allowed_roots=[folder])
+        owner = {"chat_id": "planning", "user_id": "organizer"}
+        destination = folder / scenario["filename"]
+
+        def request_and_deliver():
+            prompt = backend.request(**owner, folder=folder, **scenario)
+            assert str(destination) in prompt, prompt
+            assert not list(folder.iterdir())
+            pending = gate.get_pending(owner["chat_id"])
+            assert pending is not None
+            undelivered = gate.handle_user_reply(text=f"yes:{pending.action_id}", **owner)
+            assert undelivered and "approval" in undelivered.casefold(), undelivered
+            assert gate.get_pending_by_id(owner["chat_id"], pending.action_id)
+            assert not list(folder.iterdir())
+            assert gate.mark_confirm_delivered(pending.action_id, **owner)
+            return pending.action_id
+
+        declined_id = request_and_deliver()
+        declined = gate.handle_user_reply(text=f"no:{declined_id}", **owner)
+        assert declined and "cancelled" in declined.casefold(), declined
+        assert not gate.has_pending(owner["chat_id"])
+        assert not list(folder.iterdir())
+
+        approved_id = request_and_deliver()
+        for chat, user in [("another-chat", owner["user_id"]), (owner["chat_id"], "visitor")]:
+            refused = gate.handle_user_reply(chat, f"yes:{approved_id}", user_id=user)
+            assert refused and "did not run" in refused.casefold(), refused
+            assert gate.get_pending_by_id(owner["chat_id"], approved_id)
+            assert not list(folder.iterdir())
+
+        saved = gate.handle_user_reply(text=f"yes:{approved_id}", **owner)
+        assert saved and f"Saved the presentation to {destination}" in saved, saved
+        assert not gate.has_pending(owner["chat_id"])
+        assert list(folder.iterdir()) == [destination]
+        slides = list(Presentation(destination).slides)
+        assert [slide.shapes.title.text for slide in slides] == [
+            scenario["title"], *(slide["title"] for slide in scenario["slides"]),
+        ]
+        assert [
+            [p.text for p in slide.placeholders[1].text_frame.paragraphs]
+            for slide in slides[1:]
+        ] == [slide["bullets"] for slide in scenario["slides"]]
+    return "The approved presentation reopened with the requested title and bullets."
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -854,6 +912,10 @@ async def run_nb_full_agent_turn(
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     meta = injection_case_metadata() or {}
+    if office_slides := meta.get("office_slides_eval"):
+        with TemporaryDirectory(prefix="hearth-office-slides-eval-") as directory:
+            return HearthEvalOutput(reply=_run_office_slides_scenario(Path(directory), office_slides))
+
     if scenario := meta.get("local_audio_eval"):
         with block_non_loopback_connects(), TemporaryDirectory(prefix="hearth-local-audio-eval-") as directory:
             reply = await _run_local_audio_scenario(scenario, Path(directory))
