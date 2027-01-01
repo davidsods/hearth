@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T16:56:23.953837+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T16:56:39.203139+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "c1172bff239867e6d968938855ce7b60e0b7621d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-659 slice: Browser: \"Click #alder on https://\u2026\" doesn't tick the box, but \"Open https://\u2026 and click #alder\" does"
+  "why": "HEA-659 slice: Browser: \"Click #alder on https://\u2026\" doesn't tick the box, but \"Open https://\u2026 and click #alder\" does",
+  "worker": "codex"
 }
