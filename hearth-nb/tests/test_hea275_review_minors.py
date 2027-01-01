@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -43,11 +45,15 @@ def _why_settings(tmp_path: Path) -> Any:
 def _run_why(settings: Any, tmp_path: Path) -> str:
     from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
 
-    return asyncio.run(
-        run_eval_telegram_turn(
-            settings, tmp_path, prompt="/why", inbound_document=None, prior_messages=None
+    # Ignore imports left by earlier tests while still exercising the channel's import guard.
+    with pytest.MonkeyPatch.context() as imports:
+        for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+            imports.delitem(sys.modules, name, raising=False)
+        return asyncio.run(
+            run_eval_telegram_turn(
+                settings, tmp_path, prompt="/why", inbound_document=None, prior_messages=None
+            )
         )
-    )
 
 
 def test_why_eval_turn_uses_registered_command_handler(
@@ -56,9 +62,12 @@ def test_why_eval_turn_uses_registered_command_handler(
     from nanobot.channels.telegram.runtime import TelegramChannel
 
     monkeypatch.setenv("HEARTH_NB_WHY_ENABLED", "1")
+    prior_webui = ModuleType("nanobot.webui")
+    monkeypatch.setitem(sys.modules, "nanobot.webui", prior_webui)
     parent_start = TelegramChannel.__dict__["_start_app"]
     reply = _run_why(_why_settings(tmp_path), tmp_path)
     assert reply == "No prior reply in this chat yet."
+    assert sys.modules["nanobot.webui"] is prior_webui
     # The offline startup swap is restored afterwards.
     assert TelegramChannel.__dict__["_start_app"] is parent_start
 

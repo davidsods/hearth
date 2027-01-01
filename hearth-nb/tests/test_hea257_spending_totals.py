@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -22,7 +23,9 @@ _BY_NAME = {c["name"]: c for c in _CASES}
 
 
 @pytest.fixture(autouse=True)
-def _reset_mail() -> None:
+def _spending_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The fixed receipts exercise "this year" in 2026 and "last month" in November.
+    monkeypatch.setattr(st, "_today_utc", lambda: date(2026, 12, 31))
     yield
     reset_mail_backend_for_tests()
     clear_mail_eval_fixture()
