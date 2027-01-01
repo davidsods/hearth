@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T14:06:18.227245+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T14:06:31.193576+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f7c2a5dee2f9204c228c35f5c86f8d64bb898a56",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-558 slice: Temporary answer context sometimes routes to preference_incomplete (HEA-482 follow-up)"
+  "why": "HEA-558 slice: Temporary answer context sometimes routes to preference_incomplete (HEA-482 follow-up)",
+  "worker": "codex"
 }
