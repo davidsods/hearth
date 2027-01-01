@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T15:28:34.928613+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T15:28:47.393468+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "a2d81ce565516594dae67a096a7009f5d9dbb15d",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-451 slice: Turn on finished personal helpers by default: daily briefing, important dates, lists-related helpers, spending"
+  "why": "HEA-451 slice: Turn on finished personal helpers by default: daily briefing, important dates, lists-related helpers, spending",
+  "worker": "codex"
 }
