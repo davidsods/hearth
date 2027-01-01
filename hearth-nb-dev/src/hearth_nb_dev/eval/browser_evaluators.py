@@ -220,10 +220,15 @@ class SignedInBrowserProfileCheck(Evaluator):
     """Check the real profile lifecycle against a hermetic browser fixture."""
 
     site_inventory: bool = False
+    site_inventory_chat: bool = False
 
     async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
         from hearth_nb_dev.eval.browser_profile_fixture import probe_signed_in_profile
 
+        if self.site_inventory_chat:
+            from hearth_nb_dev.eval.browser_profile_fixture import probe_site_inventory_chat
+
+            return await probe_site_inventory_chat(ctx.inputs["prompt"])
         if self.site_inventory:
             from hearth_nb_dev.eval.browser_profile_fixture import probe_site_inventory
 
