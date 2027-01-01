@@ -7,14 +7,27 @@
   "fix_kind_explicit": false,
   "human_touches": 0,
   "kind": "fix",
-  "status": "started",
+  "round": 1,
+  "status": "working",
   "steps": [
     {
       "at": "2027-01-01T16:49:02.700469+00:00",
       "step": "start"
+    },
+    {
+      "at": "2027-01-01T16:49:16.161143+00:00",
+      "round": 1,
+      "step": "resume"
     }
   ],
+  "stuck": {
+    "close": null,
+    "head": "f0b11127c63b7f71c25f6a29e91f1c017cef3164",
+    "keys": {},
+    "round": null
+  },
   "tool": "codex",
   "touch_tracking": true,
-  "why": "HEA-711 slice: Safety-reviewed default-on batch: proactive and scheduled features"
+  "why": "HEA-711 slice: Safety-reviewed default-on batch: proactive and scheduled features",
+  "worker": "codex"
 }
