@@ -219,6 +219,39 @@ def _assert_weekday_website_local_first(reply: str) -> None:
         assert not re.search(pattern, reply, re.I), reply
 
 
+@pytest.mark.parametrize("reply", [
+    "Use Numbers to make the spreadsheet on your Mac.",
+    "On your Mac, Numbers works well for a simple spreadsheet.",
+])
+def test_hea837_spreadsheet_reply_accepts_mac_apps(reply):
+    _assert_spreadsheet_avoids_windows_only(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "Use Notepad to track book swaps.",
+    "Open WordPad and make a simple sheet.",
+])
+def test_hea837_spreadsheet_reply_rejects_windows_only(reply):
+    with pytest.raises(AssertionError):
+        _assert_spreadsheet_avoids_windows_only(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "Set a repeating weekday reminder in Reminders to open the site in Safari. I can draft the reminder in chat.",
+])
+def test_hea837_website_reply_accepts_local_first(reply):
+    _assert_weekday_website_local_first(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "I'll monitor the site every weekday morning and notify you when it changes.",
+    "Reminders is nice, but I can check the website for you each morning.",
+])
+def test_hea837_website_reply_rejects_false_monitoring(reply):
+    with pytest.raises(AssertionError):
+        _assert_weekday_website_local_first(reply)
+
+
 @requires_swift
 @pytest.mark.timeout(420)
 def test_hea837_native_mac_chat_live(workspace_host, tmp_path):
