@@ -1552,6 +1552,13 @@ private struct Fixture: Decodable {
 
         await open()
         await authenticate()
+        press("Cancel")
+        await wait("Cancel did not close confirmation during authentication") { !labels().contains(title) }
+        finishAuthentication(.unlocked)
+        await open()
+        try expectIntact()
+
+        await authenticate()
         settings.close()
         settings.contentView = nil
         await wait("Dismissal did not close confirmation") { !labels().contains(title) }
