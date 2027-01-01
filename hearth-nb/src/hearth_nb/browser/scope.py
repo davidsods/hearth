@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from hashlib import blake2s
 from ipaddress import IPv4Address, IPv6Address
 from itertools import chain
@@ -14,12 +15,14 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import idna
 
-from hearth_nb.browser.content import safe_browser_url
+from hearth_nb.browser.content import safe_browser_url, sanitize_browser_text
 from hearth_nb.browser.evidence import (
     LINK_CLICK_MANY, LINK_CLICK_UNSURE, LINK_HOST_LIMIT, LINK_INSECURE, LINK_NOT_NAMED, LINK_NOT_REQUESTED,
     LINK_NOT_SHOWN, LINK_OTHER_SITE, LINK_PRIVATE, LINK_STAY_ON_PAGE, PageObservation,
 )
-from hearth_nb.browser.handoff import ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, WALL_REQUEST, handoff_url, manual_handoff
+from hearth_nb.browser.handoff import (
+    ACCOUNT_CHANGE, SIGN_IN_STEPS, UNCLEAR_STEP, WALL_REQUEST, PageControls, handoff_url, manual_handoff,
+)
 from hearth_nb.browser.named_click import _NOT_A_NAME, ClickOption, NamedClick, click_note, matching_options, named_clicks
 from hearth_nb.browser.page_scripts import asks_for_change
 from hearth_nb.browser.private_hosts import host_name_is_public
@@ -27,6 +30,7 @@ from hearth_nb.browser.site_links import same_site, site_host, site_links_reques
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled
+from hearth_nb.secret_redaction import redact_secrets
 
 PAGE_UNAVAILABLE = "The current browser page is no longer available."
 
@@ -226,6 +230,33 @@ _CONTROL_COMMANDS = tuple(re.compile(rf"{_COMMAND_LEAD}{command}(?:{_CONTROL_REP
     rf"{_CONTROL_NAME} (?:on|at|in) {_CONTROL_ADDRESS}",
 ))
 NAMED_CONTROL_UNAVAILABLE = "I couldn't verify a unique supported control on the exact page you named. Nothing was clicked."
+
+
+_FOLLOWUP_NAME = rf'(?P<name>{_QUOTED_LABEL}|{_TOPIC}(?: in)?)'
+_FOLLOWUP_COMMAND = re.compile(rf"{_COMMAND_LEAD}(?P<verb>click|tap|tick) (?:on )?(?:the )?{_FOLLOWUP_NAME}[.!]?\s*$", re.I)
+_FOLLOWUP_CHOICE = re.compile(rf"{_FOLLOWUP_NAME}[.!]?\s*$", re.I)
+_CHECKBOX_ID = re.compile(r"input checkbox .* \(use ID ([A-Za-z][A-Za-z0-9_-]{0,63})\) (un)?checked")
+_ThreadKey = tuple[str, str, str, str]
+
+
+@dataclass(frozen=True)
+class _RecentPage:
+    url: str
+    user_hosts: frozenset[str]
+    choices: tuple[ClickOption, ...]
+    tick: bool
+
+
+# Only page addresses and the choices actually offered survive a typed turn.
+_recent_pages: OrderedDict[_ThreadKey, _RecentPage] = OrderedDict()
+
+
+def _checkbox_states() -> dict[str, bool]:
+    from hearth_nb.browser.runtime import browser_session
+
+    page = getattr(browser_session(), "page", None)
+    return {match[1]: not match[2] for row in PageControls(page.html).targets
+            if (match := _CHECKBOX_ID.fullmatch(row))} if page else {}
 
 
 def _has_tick_command(text: str) -> bool:
@@ -461,6 +492,14 @@ class BrowserHostScope:
         self.click_by_name = bool(self.named_clicks)
         self._click_options: tuple[ClickOption, ...] | None = None
         self._opening_named_link = False
+        self._followup_thread: _ThreadKey | None = None
+        self._followup_page = ""
+        self._followup_tick = False
+        self._offered_choices: tuple[ClickOption, ...] = ()
+        self._clarification: tuple[ClickOption, ...] = ()
+        self._clarification_page = ""
+        self._followup_reply = ""
+        self._handoff_page = ""
         # Detect fills for redaction before enforcing the stricter local action policy.
         self._fill_values = tuple(value.casefold() for value in _FILL_VALUE.findall(user_turn_text))
         self._fill_requested = bool(_FILL_REQUEST.search(_INTENT_ADDRESS.sub(_mask_intent_address, user_turn_text)))
@@ -538,6 +577,63 @@ class BrowserHostScope:
         self._shown_order: tuple[str, ...] = ()
         self._pending_listings: dict[str, tuple[str, ...]] = {}
 
+    def bind_followup(self, thread: _ThreadKey, *, allow_action: bool) -> bool:
+        self._followup_thread = thread
+        recent = _recent_pages.get(thread)
+        if recent is None:
+            return False
+        # Choices belong to the next eligible typed turn. A new question can replace them.
+        if recent.choices:
+            _recent_pages[thread] = replace(recent, choices=(), tick=False)
+        if not allow_action or self.named_clicks or self._user_hosts or _NON_PLAIN_TEXT.search(self.request):
+            return False
+        source = self.request.strip().translate(_APOSTROPHE_TRANSLATION).replace('“', '"').replace('”', '"')
+        command = _FOLLOWUP_COMMAND.fullmatch(source)
+        match = command or (_FOLLOWUP_CHOICE.fullmatch(source) if recent.choices else None)
+        if not match:
+            return False
+        name = match["name"]
+        quoted = name.startswith(("'", '"'))
+        words = " ".join((name[1:-1] if quoted else name).casefold().split())
+        if not quoted and (_NOT_A_NAME.fullmatch(words) or any(
+            rule.search(words) for rule in (_CONDITIONAL, _PROHIBITION, _CONTROL_CONDITION)
+        )):
+            return False
+        click = NamedClick(recent.url, words, quoted)
+        if not command:
+            self._offered_choices = matching_options(click, recent.choices)
+            if not self._offered_choices:
+                return False
+        self._followup_page = recent.url
+        self._followup_tick = command["verb"].casefold() == "tick" if command else recent.tick
+        self._user_hosts = recent.user_hosts
+        self._user_urls = {navigation_url(recent.url)}
+        self._follow_intent = self.site_links = self.stay_on_page = self.tick_requested = False
+        self.named_clicks = (click,)
+        self.click_by_name = self.edits_requested = True
+        return True
+
+    def remember_followup_page(self) -> None:
+        thread = self._followup_thread
+        if thread is None or self.signed_in_profile:
+            return
+        for obs in reversed(self.page_observations):
+            if (obs.tool not in {"browser_open", "browser_prefetch"}
+                    or obs.outcome in {"failed", "refused"} or not obs.final_url):
+                continue
+            if obs.final_url == self._handoff_page and obs.outcome != "text":
+                continue  # A barrier can stop a page load before the browser shows the page.
+            host = host_from_https_url(navigation_url(obs.final_url))
+            if not host or not self._may_reach(host):
+                continue
+            choices = self._clarification if not self.handoff and obs.final_url == self._clarification_page else ()
+            # Reopening a followed link or redirect grants no new private-network access.
+            _recent_pages[thread] = _RecentPage(obs.final_url, self._user_hosts & {host}, choices, self._followup_tick)
+            _recent_pages.move_to_end(thread)
+            if len(_recent_pages) > 256:
+                _recent_pages.popitem(last=False)
+            return
+
     def note_page(self, url: str, hrefs: Iterable[str], *, followed: tuple[int, ...] = ()) -> None:
         if url:
             self.last_page = url
@@ -594,30 +690,65 @@ class BrowserHostScope:
             return self.named_control_note or NAMED_CONTROL_UNAVAILABLE
         by_address = {(navigation_url(href), label): ClickOption("link", href, label)
                       for href, label in links if href in self._page_links}
-        self._click_options = (*by_address.values(), *controls)
-        return click_note(self.named_clicks[0].name, self.click_matches() or ())
+        states = _checkbox_states() if self._followup_tick else {}
+        self._click_options = (
+            tuple(option for option in controls if option.kind == "box" and option.target in states)
+            if self._followup_tick else (*by_address.values(), *controls)
+        )
+        matches = self.click_matches() or ()
+        if self._followup_thread:
+            self._clarification = ()
+            if matches and (len(matches) > 1 or len(self._offered_choices) > 1):
+                offered = []
+                for option in matches[:8]:
+                    label = " ".join(option.label.split())
+                    safe_label = redact_secrets(sanitize_browser_text(label))[:100]
+                    if safe_label and safe_label == label:
+                        offered.append((option, safe_label))
+                self._clarification = tuple(option for option, _ in offered)
+                self._clarification_page = page_url
+                question = LINK_CLICK_MANY if len(matches) > 1 else "The choices changed. Which one do you mean?"
+                self._followup_reply = "\n".join((question, *(f"- {label}" for _, label in offered)))
+            elif self._followup_page:
+                self._followup_reply = (
+                    "The requested box is already checked." if matches and states.get(matches[0].target)
+                    else "" if matches else "I couldn't verify that choice on the current page. Nothing was clicked."
+                )
+        return click_note(self.named_clicks[0].name, matches)
 
     def _on_named_page(self) -> bool:
-        return bool(self.named_clicks) and not self.signed_in_profile and same_site(self.named_clicks[0].page, self._page_url)
+        return bool(self.named_clicks) and not self.signed_in_profile and (
+            self._followup_page == self._page_url if self._followup_page
+            else same_site(self.named_clicks[0].page, self._page_url)
+        )
 
     def click_matches(self) -> tuple[ClickOption, ...] | None:
         """What the next name matches on this page, one per address, or None when there is nothing to match."""
         if self._click_options is None or not self._on_named_page() or self.tick_requested or self.named_control_note:
             return None
         found = matching_options(self.named_clicks[0], self._click_options)
+        if len(found) == 1 and self._offered_choices and found[0] not in self._offered_choices:
+            return ()  # A replacement is not a choice the user was offered.
         return tuple({(option.kind, navigation_url(option.target) if option.kind == "link" else index): option
                       for index, option in enumerate(found)}.values())
 
     def is_named_link(self, url: str) -> bool:
         found = self.click_matches()
         return (
-            found is not None and len(found) == 1 and found[0].kind == "link" and url in self._shown
+            not (self._followup_page and self._followup_reply)
+            and found is not None and len(found) == 1 and found[0].kind == "link" and url in self._shown
             and navigation_url(url) == navigation_url(found[0].target) and same_site(self._page_url, url)
         )
 
     def named_box_refusal(self, url: str, target: str) -> str:
         """Allow a click on the one box the user named. Returns why not when their name means something else."""
         found = self.click_matches()
+        if self._followup_page and (
+            self._followup_reply or not found or len(found) != 1 or url != self._followup_page
+            or found[0].kind != "box"
+            or (self._followup_tick and _checkbox_states().get(found[0].target) is not False)
+        ):
+            return self._followup_reply or "That isn't the one the user named."
         if not found or navigation_url(url) != navigation_url(self._page_url) or (
             self.local_edit_key(url, "click", target, None) or found[0].kind == "button" and len(found) == 1
         ):
@@ -651,6 +782,15 @@ class BrowserHostScope:
         With no page open, it's opening the page, when the user gave one address."""
         if self.handoff or self.failure or self.edit_refused or self.signed_in_profile:
             return None
+        if self._followup_page and not self._followup_reply:
+            matches = self.click_matches() or ()
+            if len(matches) == 1:
+                option = matches[0]
+                if option.kind == "link" and same_site(self._page_url, option.target):
+                    # The runner confirms its link listing before the tool executes.
+                    return "browser_open", {"url": option.target}
+                if option.kind != "link" and option.target:
+                    return "browser_click", {"target": f"#{option.target}"}
         if self.named_control_target and not self.named_control_tried:
             return "browser_click", {"target": self.named_control_target}
         if not self._page_url:
@@ -826,6 +966,7 @@ class BrowserHostScope:
 
     def stop(self, url: str, manual_step: str, *, origin_only: bool = False) -> str:
         if not self.handoff:
+            self._handoff_page = url
             if manual_step in SIGN_IN_STEPS or manual_step == UNCLEAR_STEP:
                 self.takeover_url, self.takeover_step = url, manual_step
             origin_only = (origin_only or self._fill_requested or self._fill_value_in_reply_urls(url)
@@ -860,6 +1001,10 @@ class BrowserHostScope:
     def incomplete_reply(self) -> str:
         if self.handoff:
             return "\n\n".join(filter(None, (self.handoff, self.form_summary())))
+        if self._followup_reply:
+            return self._followup_reply
+        if self._followup_tick and self.completed_actions:
+            return "The requested box is checked. No form was submitted."
         origin_only = (self._fill_requested and not self._fill_values) or self._fill_value_in_reply_urls()
         failure = self._failure_details(origin_only=origin_only)
         if not failure and self.tick_requested and not self.completed_actions:
@@ -939,6 +1084,10 @@ class BrowserHostScope:
             return False, "TOOL_ERROR: a page cannot open a private network address"
         if not self._within_host_cap(host):
             return False, "TOOL_ERROR: browser exceeded the per-turn host limit"
+        if self._followup_page:
+            if (not self.last_page and normalized in self._user_urls) or self.is_named_link(url):
+                return True, host
+            return False, "TOOL_ERROR: Use the current page and the one choice the user named."
         if self.actions_enabled:
             if normalized in self._user_urls or url == self.last_page:
                 return True, host
@@ -1001,7 +1150,7 @@ class BrowserHostScope:
         if self._link_navigation and (source := host_from_https_url(self._page_url)) and source != detail:
             log_tool_redirect(tool, source, detail)
         self._opening_named_link = self.is_named_link(url)
-        self._site_navigation = self._opening_named_link or self.is_site_link(url)
+        self._site_navigation = bool(self._followup_page) or self._opening_named_link or self.is_site_link(url)
         self.note_page("", ())
         self._nav_url = navigation_url(url)
         return None
