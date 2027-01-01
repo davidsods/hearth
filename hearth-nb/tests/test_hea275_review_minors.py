@@ -52,9 +52,8 @@ def _why_settings(tmp_path: Path) -> Any:
 def _run_why(settings: Any, tmp_path: Path) -> str:
     from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
 
+    # Ignore imports left by earlier tests while still exercising the channel's import guard.
     with pytest.MonkeyPatch.context() as imports:
-        # Earlier browser tests can load these modules. Keep the channel's import
-        # guard active for anything the offline turn loads itself.
         for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
             imports.delitem(sys.modules, name, raising=False)
         return asyncio.run(
