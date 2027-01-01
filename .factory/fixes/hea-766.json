@@ -1,0 +1,20 @@
+{
+  "accounting_since": "2027-01-01T15:04:24.316543+00:00",
+  "base": "1d6b2be01156cbe42f8a3c65c4955053eaedaaeb",
+  "branch": "fix/hea-766",
+  "done_when": "With a new default-off flag and the existing takeover requirements enabled, an authorized HTTPS navigation that redirects to a recognized same-origin login route after a successful page load on that origin in the same task pauses and says \u201cexample.com signed you out.\u201d The prompt offers an explicit \u201copen browser\u201d reply. Only the original user\u2019s typed acceptance in the same private chat opens the existing takeover, starting from the authorized task URL and using the existing redirect controls. After the user signs in and replies \u201cdone, continue,\u201d Hearth rereads the same-origin task page and resumes the original request. Hearth never types credentials. Preserve existing behavior when the new flag is off and regenerate docs/flags.md with scripts/gen-flags-table.py. Extend the existing synthetic browser takeover fixture at the Playwright boundary, record that extra fixture path for review, and verify that the window stays closed until acceptance, another sender cannot accept, and the task resumes with fresh page content. The new eval uses hea766- case IDs and passes 5/5. Use local qwen4:35b-a3b wherever a live model is involved. Change only: hearth-nb/src/hearth_nb/browser/backend.py, hearth-nb/src/hearth_nb/browser/takeover.py, hearth-nb/src/hearth_nb/flags.py, docs/flags.md, evals/features/hea766-browser-signed-out-prompt.yaml. Add a NEW eval case at evals/features/hea766-browser-signed-out-prompt.yaml naming HEA-766. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "status": "started",
+  "steps": [
+    {
+      "at": "2027-01-01T15:04:24.260347+00:00",
+      "step": "start"
+    }
+  ],
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-766 slice: Browser: notice when a site has signed Hearth out and ask the user to sign in again"
+}
