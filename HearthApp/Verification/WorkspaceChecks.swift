@@ -144,6 +144,8 @@ private struct Fixture: Decodable {
         let store = WorkspaceChats(support: URL(fileURLWithPath: args[1], isDirectory: true),
                                    reply: { _ in fatalError("No reply expected") }, guardRoot: nil,
                                    runtime: .init(enabled: { false }))
+        let journal = HearthPaths(support: store.support).nbDataDirectory.appendingPathComponent("hearth.db")
+        let unreadableJournal = fixture.repairPath == nil ? nil : try Data(contentsOf: journal)
         let suite = "hearth.activity-fixture.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
@@ -224,7 +226,8 @@ private struct Fixture: Decodable {
             }, "Activity title is missing its accessibility heading")
         }
         if let repairPath = fixture.repairPath, let afterRetry = fixture.afterRetry {
-            let journal = HearthPaths(support: store.support).nbDataDirectory.appendingPathComponent("hearth.db")
+            let currentJournal = try Data(contentsOf: journal)
+            precondition(currentJournal == unreadableJournal, "Opening Activity changed the unreadable journal")
             try FileManager.default.removeItem(at: journal)
             try FileManager.default.moveItem(at: URL(fileURLWithPath: repairPath), to: journal)
             await press("Retry")
