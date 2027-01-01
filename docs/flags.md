@@ -51,6 +51,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_EGRESS_ENFORCE_ENABLED` | off | HEA-176 |  |
 | `HEARTH_NB_EVENT_TRIGGERS_ENABLED` | off | HEA-492 |  |
 | `HEARTH_NB_EVERYDAY_ENABLED` | off | HEA-144 |  |
+| `HEARTH_NB_EXPLICIT_PREFERENCE_FORGET_ENABLED` | off | HEA-677 |  |
 | `HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED` | off | HEA-515 |  |
 | `HEARTH_NB_FETCH_RELEVANCE_ENABLED` | off | HEA-178 |  |
 | `HEARTH_NB_FILE_READ` | off | HEA-52 |  |

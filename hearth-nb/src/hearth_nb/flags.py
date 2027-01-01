@@ -360,6 +360,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-243",
     ),
     FlagSpec(
+        "HEARTH_NB_EXPLICIT_PREFERENCE_FORGET_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-677",
+        description="Allow explicit preference removal via the shared memory confirmation flow.",
+    ),
+    FlagSpec(
         "HEARTH_NB_PREFERENCE_TURN_ENABLED",
         FlagKind.OPT_OUT_UNSET,
         True,

@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from hearth_nb.document_memory import PreferenceStore
+from hearth_nb.flags import flag_env_value
 from hearth_nb.notebook.store import (
     contains_secret,
     list_active_notes,
@@ -35,6 +36,7 @@ _NUMBER = re.compile(r"^\s*#?\s*(\d{1,4})\s*\.?\s*$")
 EMPTY_REPLY = "I don't have anything saved about you yet."
 MAC_MEMORY_FLAG = "HEARTH_NB_MAC_MEMORY_ENABLED"
 NOT_FOUND = "Nothing matched that, so nothing was changed."
+_EXPLICIT_FORGET_FLAG = "HEARTH_NB_EXPLICIT_PREFERENCE_FORGET_ENABLED"
 
 
 @dataclass(frozen=True)
@@ -187,12 +189,14 @@ def format_review(items: list[MemoryItem]) -> str:
     return "\n".join(lines)
 
 
-def resolve(items: list[MemoryItem], target: str) -> tuple[MemoryItem | None, str | None]:
+def resolve(
+    items: list[MemoryItem], target: str, *, preference_value_only: bool = False
+) -> tuple[MemoryItem | None, str | None]:
     """Pick one item by number or name. Returns (item, None) or (None, reply to show)."""
     text = (target or "").strip()
     if not text:
         return None, "Which item? Say its number from your memory list."
-    if m := _NUMBER.match(text):
+    if not preference_value_only and (m := _NUMBER.match(text)):
         n = int(m.group(1))
         if 1 <= n <= len(items):
             return items[n - 1], None
@@ -201,14 +205,21 @@ def resolve(items: list[MemoryItem], target: str) -> tuple[MemoryItem | None, st
     if len(needle) < 3:
         return None, NOT_FOUND
     word = re.compile(rf"\b{re.escape(needle)}\b")
-    hits = [
-        (i, item)
-        for i, item in enumerate(items, 1)
-        if word.search(item.label.casefold()) or word.search(item.value.casefold())
-    ]
-    exact = [h for h in hits if h[1].label.casefold() == needle]
-    if len(exact) == 1:
-        hits = exact
+    if preference_value_only:
+        hits = [
+            (i, item)
+            for i, item in enumerate(items, 1)
+            if item.kind == "preference" and word.search(item.value.casefold())
+        ]
+    else:
+        hits = [
+            (i, item)
+            for i, item in enumerate(items, 1)
+            if word.search(item.label.casefold()) or word.search(item.value.casefold())
+        ]
+        exact = [h for h in hits if h[1].label.casefold() == needle]
+        if len(exact) == 1:
+            hits = exact
     if not hits:
         return None, NOT_FOUND
     if len(hits) > 1:
@@ -280,12 +291,15 @@ _CHANGE_NAME = re.compile(
     r"^\s*(?:please\s+)?(?:change|update|correct|fix)\s+(?:my\s+)?(.+?)\s+to\s+(.+?)\s*\.?\s*$", re.IGNORECASE
 )
 _FORGET_NAME = re.compile(r"^\s*(?:please\s+)?forget\s+(?:my\s+)?(.+?)(?:\s+preference)?\s*\.?\s*$", re.IGNORECASE)
+_FORGET_PREFERENCE = re.compile(
+    r"\s*(?:please\s+)?forget\s+that\s+i\s+prefer\s+(.+?)\s*[.!?]?\s*", re.IGNORECASE
+)
 _YES = re.compile(r"^\s*(yes|y|yeah|yep|sure|ok|okay)\s*[.!]?\s*$", re.IGNORECASE)
 _NO = re.compile(r"^\s*(no|n|nope|nah)\s*[.!]?\s*$", re.IGNORECASE)
 _RECENT = re.compile(r"\s*(?:please )?what (?:have you learned|did you learn) (?:lately|recently)[?.!]?\s*", re.I)
 _PENDING_TTL_S = 600.0
-# chat_id -> (expires_at, action, item, new_value). In memory only: a restart drops it, which is safe.
-_PENDING: dict[str, tuple[float, str, MemoryItem, str]] = {}
+# chat_id -> (expires_at, action, item, new_value, explicit_preference). A restart drops it.
+_PENDING: dict[str, tuple[float, str, MemoryItem, str, bool]] = {}
 
 
 def reset_pending_for_tests() -> None:
@@ -294,7 +308,6 @@ def reset_pending_for_tests() -> None:
 
 def try_memory_review(store: NotebookBackend, text: str) -> str | None:
     if _RECENT.fullmatch(text):
-        from hearth_nb.flags import flag_env_value
         from hearth_nb.memory.knowledge_crawl import FLAG, SOURCE, contacts_memory_access, source_people
 
         if flag_env_value(FLAG):
@@ -326,8 +339,10 @@ def handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tuple
 def _handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tuple[str, str] | None:
     pending = _PENDING.pop(chat_id, None)
     if pending is not None and pending[0] >= time.monotonic():
-        _, action, item, new_value = pending
+        _, action, item, new_value, explicit_preference = pending
         if _YES.match(text):
+            if explicit_preference and not flag_env_value(_EXPLICIT_FORGET_FLAG):
+                return "Forgetting preferences this way is turned off. Nothing was changed.", "memory_forget"
             current = {(i.kind, i.ref): i for i in collect_items(store)}.get((item.kind, item.ref))
             if current is None:
                 return NOT_FOUND, f"memory_{action}"
@@ -343,6 +358,10 @@ def _handle_memory_turn(store: NotebookBackend, chat_id: str, text: str) -> tupl
         return _propose(store, chat_id, "change", m.group(1), m.group(2))
     if m := _CHANGE_NAME.match(text):
         return _propose(store, chat_id, "change", m.group(1), m.group(2), claim_only_if_found=True)
+    if m := _FORGET_PREFERENCE.fullmatch(text):
+        if flag_env_value(_EXPLICIT_FORGET_FLAG):
+            return _propose(store, chat_id, "forget", m.group(1), "", explicit_preference=True)
+        return None
     if m := _FORGET_NAME.match(text):
         return _propose(store, chat_id, "forget", m.group(1), "", claim_only_if_found=True)
     return None
@@ -356,13 +375,14 @@ def _propose(
     new_value: str,
     *,
     claim_only_if_found: bool = False,
+    explicit_preference: bool = False,
 ) -> tuple[str, str] | None:
-    item, reply = resolve(collect_items(store), target)
+    item, reply = resolve(collect_items(store), target, preference_value_only=explicit_preference)
     if item is None:
         if claim_only_if_found and reply == NOT_FOUND:
             return None  # not about saved memory; let the other handlers try
         return str(reply), f"memory_{action}"
-    _PENDING[chat_id] = (time.monotonic() + _PENDING_TTL_S, "forget" if action == "forget" else "change", item, new_value)
+    _PENDING[chat_id] = (time.monotonic() + _PENDING_TTL_S, action, item, new_value, explicit_preference)
     if action == "forget":
         return f"Forget this: {item.line()}? Reply yes or no.", "memory_forget"
     value = " ".join(new_value.split())

@@ -134,3 +134,60 @@ def test_flag_off_does_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 def test_unrelated_forget_falls_through_to_existing_handlers(mem) -> None:
     data, _, _ = mem
     assert _say(data, "forget about Maya") == "Forgot Maya."  # existing person handler, unchanged
+
+
+def test_hea677_explicit_forget_removes_only_confirmed_preference(mem, monkeypatch) -> None:
+    data, store, backend = mem
+    monkeypatch.setenv("HEARTH_NB_EXPLICIT_PREFERENCE_FORGET_ENABLED", "1")
+    store.set_preference("seat", "aisle seats")
+    save_note(backend, body="The group prefers aisle seats", source_message_id=None, source_chat_id=None)
+
+    assert "seat: aisle seats" in _say(data, "What do you remember about me?")
+    ask = _say(data, "forget that I prefer aisle seats") or ""
+    assert "Forget this: seat: aisle seats" in ask and "Reply yes or no" in ask
+    assert store.get_preference("seat").value == "aisle seats"
+    assert _say(data, "yes", chat="c2") is None
+    assert store.get_preference("seat").value == "aisle seats"
+
+    assert "Forgot: seat: aisle seats" in _say(data, "yes")
+    assert store.get_preference("seat") is None
+    assert store.get_preference("coffee").value == "oat flat white"
+    review = _say(data, "What do you remember about me?")
+    assert "seat: aisle seats" not in review
+    assert "coffee: oat flat white" in review
+    assert "note: The group prefers aisle seats" in review
+
+
+def test_hea677_ambiguous_preference_leaves_all_matches_saved(mem, monkeypatch) -> None:
+    data, store, _ = mem
+    monkeypatch.setenv("HEARTH_NB_EXPLICIT_PREFERENCE_FORGET_ENABLED", "1")
+    store.set_preference("seat", "aisle seats")
+    store.set_preference("theater_seat", "aisle seats")
+
+    out = _say(data, "forget that I prefer aisle seats") or ""
+    assert "Which one" in out and "Nothing was changed" in out
+    assert "2. seat: aisle seats" in out and "3. theater seat: aisle seats" in out
+    assert _say(data, "yes") is None
+    assert store.get_preference("seat").value == "aisle seats"
+    assert store.get_preference("theater_seat").value == "aisle seats"
+    review = _say(data, "What do you remember about me?")
+    assert "2. seat: aisle seats" in review and "3. theater seat: aisle seats" in review
+
+
+def test_hea677_flag_off_blocks_proposal_and_pending_removal(mem, monkeypatch) -> None:
+    data, store, _ = mem
+    flag = "HEARTH_NB_EXPLICIT_PREFERENCE_FORGET_ENABLED"
+    command = "forget that I prefer aisle seats"
+    store.set_preference("seat", "aisle seats")
+
+    monkeypatch.delenv(flag, raising=False)
+    assert _say(data, command) is None
+    assert _say(data, "yes") is None
+
+    monkeypatch.setenv(flag, "1")
+    assert "Reply yes or no" in (_say(data, command) or "")
+    monkeypatch.setenv(flag, "0")
+    assert "turned off" in _say(data, "yes")
+    assert _say(data, command) is None
+    assert store.get_preference("seat").value == "aisle seats"
+    assert "seat: aisle seats" in _say(data, "What do you remember about me?")
