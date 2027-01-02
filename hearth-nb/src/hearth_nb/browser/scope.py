@@ -26,7 +26,10 @@ from hearth_nb.browser.private_hosts import host_name_is_public
 from hearth_nb.browser.site_links import same_site, site_host, site_links_requested, stay_on_page_requested
 from hearth_nb.egress_hosts import host_from_https_url, normalize_egress_host
 from hearth_nb.egress_policy import log_tool_redirect
-from hearth_nb.flags import nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled
+from hearth_nb.flags import (
+    nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_form_controls_enabled,
+    nb_browser_target_first_enabled,
+)
 
 PAGE_UNAVAILABLE = "The current browser page is no longer available."
 
@@ -52,9 +55,15 @@ _PROHIBITION = re.compile(
     r"|refuse[sd]?|decline[sd]?|cannot|unable|prohibit(?:s|ed|ion)?|off(?:\s+|-)limits)\b|n't\b"
 )
 _UNIT_BREAK = re.compile(r"[.!;…]+")
-_LOCAL_ACTION = re.compile(
+_LOCAL_ACTION_BODY = (
     r'(?P<lead>^|[.!?]\s+|\b(?:and|then)\s+)(?:browser_)?(?P<kind>click|(?P<fill>fill)) (?P<target>#[A-Za-z][A-Za-z0-9_-]{0,63})'
-    r'(?(fill) with (?:"(?P<value>[^"\n]*)"|saved detail (?P<detail>[a-z][a-z0-9_]{0,63})))(?=\s*(?:[.,;]|$|(?:and|then)\b))',
+    r'(?(fill) with (?:"(?P<value>[^"\n]*)"|saved detail (?P<detail>[a-z][a-z0-9_]{0,63})))'
+)
+_LOCAL_ACTION_END = r'(?=\s*(?:[.,;]|$|(?:and|then)\b))'
+_LOCAL_ACTION = re.compile(_LOCAL_ACTION_BODY + _LOCAL_ACTION_END, re.IGNORECASE)
+# Keep the address whole when the following text fails the action boundary check.
+_LOCAL_ACTION_WITH_ADDRESS = re.compile(
+    _LOCAL_ACTION_BODY + rf'(?(detail)|(?: on (?P<address>https?://{_ADDRESS_CHARS}++))?)' + _LOCAL_ACTION_END,
     re.IGNORECASE,
 )
 # HEA-663: with a condition or a choice in the request, whether to make the edit is the model's decision.
@@ -474,6 +483,7 @@ class BrowserHostScope:
         self.form_problems: dict[str, str] = {}
         # Integer origins refer to a position on the source page. Zero means any followed link.
         self._local_actions: set[_EditRequest] = set()
+        self._exact_page_edits: set[_EditRequest] = set()
         self._saved_details: dict[_EditRequest, str] = {}
         self._edit_order: list[_EditRequest] = []  # HEA-663: in the user's order, when nothing in the request is conditional.
         self._conditional = False
@@ -482,16 +492,27 @@ class BrowserHostScope:
             local_context = _USER_HOST.sub("\0", user_turn_text).lower().translate(_APOSTROPHE_TRANSLATION)
             if not (_NON_PLAIN_TEXT.search(user_turn_text) or _PROHIBITION.search(local_context)):
                 page: str | int = ""
+                exact_page = False
                 start = 0
-                for edit in _LOCAL_ACTION.finditer(user_turn_text):
+                pattern = _LOCAL_ACTION_WITH_ADDRESS if nb_browser_target_first_enabled() else _LOCAL_ACTION
+                for edit in pattern.finditer(user_turn_text):
                     context = user_turn_text[start:edit.start()].rstrip(" ,;")
                     for url in _named_action_urls(context):
                         page = url
+                        exact_page = False
                     if follow := _NAMED_LINK_FOLLOW.search(context):
                         ordinal = _POSITIONED_FOLLOW.match(follow[0])
                         page = _LINK_POSITIONS.get(ordinal[1].lower(), 0) if ordinal else 0
+                        exact_page = False
                     elif user_turn_requests_link_follow(context):
                         page = 0
+                        exact_page = False
+                    if address := edit.groupdict().get("address"):
+                        page = navigation_url(address.rstrip(".,);"))
+                        exact_page = True
+                        start = edit.end()
+                    if exact_page and not page:
+                        continue
                     value = edit["value"]
                     if detail := edit["detail"]:
                         # Saved values require an explicit page and field in the user's turn.
@@ -501,6 +522,8 @@ class BrowserHostScope:
                     request = (page, edit["kind"].lower(), edit["target"], value)
                     if detail:
                         self._saved_details[request] = detail.lower()
+                    if exact_page:
+                        self._exact_page_edits.add(request)
                     self._local_actions.add(request)
                     self._edit_order.append(request)
                     start = edit.end()
@@ -639,8 +662,8 @@ class BrowserHostScope:
         for origin in (requested, "", *self._followed_positions):
             candidate = origin, kind, target, value
             if key not in self._local_actions and candidate in self._local_actions:
-                if candidate in self._saved_details:
-                    return None  # Local details stay bound to the exact user-named page.
+                if candidate in self._saved_details or candidate in self._exact_page_edits:
+                    return None  # Saved details and target-first edits cannot transfer to a redirect.
                 self._local_actions.remove(candidate)
                 self._local_actions.add(key)
         return key if key in self._local_actions else None

@@ -42,7 +42,7 @@ from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 from hearth_nb_dev.eval.action_fixture import telegram_approval_proof
-from hearth_nb_dev.eval.browser_route_fixture import BrowserRouteFixture
+from hearth_nb_dev.eval.browser_route_fixture import BrowserActionRouteFixture, BrowserRouteFixture
 
 HOME = "https://browser.example/start"
 FIRST = "https://browser.example/silver"
@@ -728,6 +728,84 @@ def test_local_edit_does_not_cross_pages_with_the_same_control(monkeypatch):
     assert "on the requested page" in results[2] and "already completed" not in results[2]
     assert "already completed" in results[3]
     backend.perform_local_action.assert_awaited_once()
+
+
+HEA659_FLAG = "HEARTH_NB_BROWSER_TARGET_FIRST_ENABLED"
+HEA659_CONTROLS = '<label><input id="alder" type="checkbox">Alder</label>' + FORM
+
+
+@pytest.mark.parametrize("target_first", [True, False], ids=["hea659-target-first", "hea659-open-first"])
+@pytest.mark.parametrize("kind, command, target, value, initial, expected", [
+    pytest.param("click", "click #alder", "#alder", None, False, True, id="click"),
+    pytest.param("fill", 'fill #note with "sample draft"', "#note", "sample draft", "", "sample draft", id="fill"),
+])
+def test_hea659_equivalent_requests_edit_the_control(monkeypatch, target_first, kind, command, target, value, initial, expected):
+    monkeypatch.setenv(HEA659_FLAG, "1")
+    backend = BrowserActionRouteFixture({HOME: HEA659_CONTROLS}, {target[1:]: initial})
+    prompt = f"{command[0].upper()}{command[1:]} on {HOME}." if target_first else f"Open {HOME} and {command}."
+    args = {"target": target} | ({"value": value} if value is not None else {})
+    run_turn(monkeypatch, backend, [opening(HOME), (f"browser_{kind}", args), "Done."], prompt=prompt)
+
+    assert backend.fetched == [HOME]
+    assert backend.edits == {target[1:]: expected}
+    assert not backend.dispatched
+
+
+@pytest.mark.parametrize("flag", [None, "0", "1"], ids=["hea659-unset", "hea659-off", "hea659-on"])
+def test_hea659_target_first_requires_opt_in(monkeypatch, flag):
+    if flag is None:
+        monkeypatch.delenv(HEA659_FLAG, raising=False)
+    else:
+        monkeypatch.setenv(HEA659_FLAG, flag)
+    scope = BrowserHostScope(user_turn_text=f"Click #alder on {HOME}")
+    expected = (HOME, "click", "#alder", None) if flag == "1" else None
+    assert scope.untried_edit() == (opening(HOME) if expected else None)
+    scope.note_page(HOME, ())
+    assert scope.local_edit_key(HOME, "click", "#alder", None) == expected
+
+
+def test_hea659_fill_binds_normalized_url_control_and_quoted_value(monkeypatch):
+    monkeypatch.setenv(HEA659_FLAG, "1")
+    address = "https://BROWSER.example:443/cart/../start?draft=one#note"
+    page = HOME + "?draft=one"
+    scope = BrowserHostScope(user_turn_text=f'Fill #note with "sample draft" on {address}.')
+    assert scope.untried_edit() == opening(page)
+    scope.note_page(page, ())
+    assert scope.local_edit_key(page, "fill", "#other", "sample draft") is None
+    assert scope.local_edit_key(page, "fill", "#note", "Sample draft") is None
+    assert scope.local_edit_key(page, "fill", "#note", "sample draft") == (page, "fill", "#note", "sample draft")
+    other = HOME + "?draft=two"
+    scope.note_page(other, ())
+    assert scope.local_edit_key(other, "fill", "#note", "sample draft") is None
+
+
+def test_hea659_same_host_page_cannot_reuse_the_target_first_edit(monkeypatch):
+    monkeypatch.setenv(HEA659_FLAG, "1")
+    backend = BrowserActionRouteFixture({HOME: HEA659_CONTROLS, FIRST: HEA659_CONTROLS}, {"alder": False})
+    _, _, exchanges, _ = run_turn(monkeypatch, backend, [
+        opening(FIRST), ("browser_click", {"target": "#alder"}), "I could not change the selection.",
+    ], prompt=f"Open {FIRST}. Click #alder on {HOME}.")
+
+    assert backend.fetched == [FIRST]
+    assert not backend.edits and not backend.dispatched
+    assert any("on the requested page" in msg["content"] for msg in exchanges[-1] if msg.get("name") == "browser_click")
+
+
+@pytest.mark.parametrize("command, edit", [
+    pytest.param("Click #alder", ("click", "#alder", None), id="hea659-click-redirect"),
+    pytest.param('Fill #note with "sample draft"', ("fill", "#note", "sample draft"), id="hea659-fill-redirect"),
+])
+def test_hea659_redirect_does_not_inherit_the_target_first_edit(monkeypatch, command, edit):
+    monkeypatch.setenv(HEA659_FLAG, "1")
+    scope = BrowserHostScope(user_turn_text=f"{command} on {HOME}.")
+    assert scope.note_open(HOME) is None and scope.allow_top_level_request(HOME)
+    assert scope.allow_redirect_hop(HOME, FIRST) and scope.allow_top_level_request(FIRST)
+    scope.note_page(FIRST, ())
+    scope.page_acquisitions.append(PageObservation("browser_open", HOME, FIRST, "text"))
+    assert scope.local_edit_key(FIRST, *edit) is None
+    assert scope.untried_edit() is None
+    scope.note_page(HOME, ())
+    assert scope.local_edit_key(HOME, *edit) == (HOME, *edit)
 
 
 def test_ordinals_use_the_listing_that_reached_the_model():

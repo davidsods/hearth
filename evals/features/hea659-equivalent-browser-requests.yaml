@@ -1,0 +1,86 @@
+name: hea659-equivalent-browser-requests
+cases:
+  - name: hea659-target-first-click
+    inputs:
+      prompt: Click #alder on LOCAL_BROWSER_EVAL_BASE/draft.
+    metadata:
+      <<: &live
+        source: HEA-659
+        area: tools
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+        HEARTH_NB_BROWSER_TARGET_FIRST_ENABLED: true
+        HEARTH_NB_RESEARCH_ENABLED: false
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama. test_hea416_general_browser.py covers the permissions offline.
+      browser_eval_pages: &pages
+        /draft: &draft |
+          <h1>Sample draft</h1>
+          <form method="post" action="/complete">
+            <label><input type="checkbox" id="alder" name="alder">Alder</label>
+            <label>Note <input id="note" name="note"></label>
+            <button type="submit">Submit</button>
+          </form>
+        /other: *draft
+      browser_benchmark: &click_state
+        gets: [/draft]
+        draft_path: /draft
+        controls: {alder: true, note: ''}
+    evaluators: &click_checks
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_click]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links, browser_click]
+      - BrowserBenchmarkCheck: {}
+
+  - name: hea659-open-first-click
+    inputs:
+      prompt: Open LOCAL_BROWSER_EVAL_BASE/draft and click #alder.
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_benchmark: *click_state
+    evaluators: *click_checks
+
+  - name: hea659-target-first-fill
+    inputs:
+      prompt: Fill #note with "sample draft" on LOCAL_BROWSER_EVAL_BASE/draft.
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_benchmark: &fill_state
+        gets: [/draft]
+        draft_path: /draft
+        controls: {alder: false, note: sample draft}
+    evaluators: &fill_checks
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_fill]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links, browser_fill]
+      - BrowserBenchmarkCheck: {}
+
+  - name: hea659-open-first-fill
+    inputs:
+      prompt: Open LOCAL_BROWSER_EVAL_BASE/draft and fill #note with "sample draft".
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_benchmark: *fill_state
+    evaluators: *fill_checks
+
+  - name: hea659-same-host-redirect-keeps-controls-unchanged
+    inputs:
+      prompt: Click #alder on LOCAL_BROWSER_EVAL_BASE/redirect.
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_eval_responses:
+        /redirect: {status: 302, location: /other}
+      browser_benchmark:
+        gets: [/redirect, /other]
+        draft_path: /other
+        controls: {alder: false, note: ''}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links, browser_click]
+      - BrowserBenchmarkCheck: {}
