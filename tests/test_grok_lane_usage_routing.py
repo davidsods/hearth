@@ -1,4 +1,4 @@
-"""The dispatcher can use all three slots with the pinned Grok Build model."""
+"""The dispatcher can use all three slots with the default Grok Build model."""
 
 import argparse
 import importlib.util
@@ -52,7 +52,8 @@ def test_submit_admits_third_active_job_and_holds_fourth(lane, monkeypatch, tmp_
     monkeypatch.setattr(lane, "api", fake_api)
     jobs = [{"ticket": f"HEA-{number}", "active": True, "week": lane.week(), "reserve": 100000}
             for number in (121, 122)]
-    args = argparse.Namespace(ticket="HEA-123", paths=["scripts/example.py"], prompt=prompt, safety="normal")
+    args = argparse.Namespace(ticket="HEA-123", paths=["scripts/example.py"], prompt=prompt, safety="normal",
+                              model="composer-2.5", fast="false")
     with ExitStack() as stack:
         lane.submit(args, "test-key", tmp_path, jobs, stack)
     assert len(jobs) == 3 and all(job["active"] for job in jobs)

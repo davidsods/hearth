@@ -29,6 +29,8 @@ PR = re.compile(re.escape(REPO) + r"/pull/(\d+)")
 SHA = re.compile(r"[0-9a-f]{40}")
 Hold = POLICY["Hold"]
 SAFETY_CHECKLIST_VERSION = 3
+DEFAULT_BUILD_MODEL = "composer-2.5"
+DEFAULT_FAST = "false"
 SAFETY_CHECKLIST = """Safety checklist. Treat every violation as a blocking finding:
 - Sends and messaging: nothing sends, posts, or messages anyone without the existing approval/no-send gates; no new outbound channel.
 - Approvals: approvals stay explicit, bound to the exact action and target, and cannot be bypassed or replayed.
@@ -83,7 +85,7 @@ def week():
     return f"{day.year}-W{day.week:02d}"
 
 
-def payload(ticket, prompt, paths, main_sha, agent_id):
+def payload(ticket, prompt, paths, main_sha, agent_id, model=DEFAULT_BUILD_MODEL, fast=DEFAULT_FAST):
     instructions = (
         f"Implement the approved non-safety fix {ticket}. Limit changes to: {', '.join(paths)}. "
         "Use synthetic fixtures and hermetic tests. No live web searches or live Telegram tests. "
@@ -114,7 +116,7 @@ def payload(ticket, prompt, paths, main_sha, agent_id):
         "and its version in the PR description and briefly say why it beat the alternatives."
     )
     return {"agentId": agent_id, "name": ticket,
-            "model": {"id": "composer-2.5", "params": [{"id": "fast", "value": "false"}]},
+            "model": {"id": model, "params": [{"id": "fast", "value": fast}]},
             "prompt": {"text": f"{instructions}\n\nApproved scope:\n{prompt}"},
             "repos": [{"url": REPO, "startingRef": main_sha}],
             "workOnCurrentBranch": False, "autoCreatePR": True, "skipReviewerRequest": True}
@@ -165,11 +167,12 @@ def submit(args, key, directory, jobs, stack):
     job = {"ticket": args.ticket, "agent": agent_id, "active": True, "slot": slot, "paths": paths,
            "done_when": approved_done_when(args.ticket, prompt),
            "shared_core": POLICY["paths_match"](paths, "shared_core"), "week": week(),
-           "reserve": reserve, "status": "RESERVED"}
+           "reserve": reserve, "status": "RESERVED", "model": args.model, "fast": args.fast == "true"}
     jobs.append(job)
     save(directory, jobs)
     try:
-        result = api("/v1/agents", key, payload(args.ticket, prompt, paths, main_sha, agent_id))
+        result = api("/v1/agents", key, payload(args.ticket, prompt, paths, main_sha, agent_id,
+                                               model=args.model, fast=args.fast))
     except ApiFailure as error:
         if error.code in {400, 401, 403, 404, 422, 429}:
             job.update(active=False, status="REJECTED", tokens=0)
@@ -180,7 +183,7 @@ def submit(args, key, directory, jobs, stack):
         raise Hold("create result did not match the reservation; reconcile before retrying")
     job.update(run=run_id, status="SUBMITTED")
     save(directory, jobs)
-    print(f"{args.ticket}: submitted as {agent_id}")
+    print(f"{args.ticket}: submitted as {agent_id} model={args.model} fast={args.fast}")
 
 
 def poll(job, key):
@@ -322,7 +325,7 @@ def review_grok(args, jobs, directory, stack):
               "End with exactly VERDICT: CLEAN or VERDICT: FINDINGS.")
     env = {name: os.environ[name] for name in ("PATH", "HOME", "LANG", "TMPDIR") if name in os.environ}
     subprocess.run(["codex", "exec", "--ephemeral", "--ignore-user-config", "-s", "read-only",
-                    "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="medium"',
+                    "-m", args.model, "-c", f'model_reasoning_effort="{args.effort}"',
                     "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
                     "-c", 'service_tier="default"', "--disable", "hooks",
                     "-o", str(output), prompt],
@@ -333,13 +336,13 @@ def review_grok(args, jobs, directory, stack):
     if result is None:
         raise Hold("review produced no exact-head verdict")
     record = {"head": head, "round": round_number, "result": result,
-              "safety_checklist": SAFETY_CHECKLIST_VERSION}
+              "safety_checklist": SAFETY_CHECKLIST_VERSION, "model": args.model, "effort": args.effort}
     if refresh or retry:
         reviews[-1] = record
     else:
         reviews.append(record)
     save(directory, jobs)
-    print(f"PR #{args.pr} round {record['round']}: {record['result']}")
+    print(f"PR #{args.pr} round {record['round']}: {record['result']} model={args.model} effort={args.effort}")
 
 
 def main():
@@ -350,10 +353,14 @@ def main():
     start.add_argument("--paths", nargs="+", required=True)
     start.add_argument("--prompt", type=Path, required=True)
     start.add_argument("--safety", choices=["normal", "architecture"], required=True)
+    start.add_argument("--model", default=DEFAULT_BUILD_MODEL)
+    start.add_argument("--fast", choices=["true", "false"], default=DEFAULT_FAST)
     sub.add_parser("poll")
     review = sub.add_parser("review")
     review.add_argument("pr", type=int)
     review.add_argument("--checkout", type=Path, default=ROOT)
+    review.add_argument("--model", default="gpt-6.2-sol")
+    review.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default="medium")
     review.add_argument("--merge", action="store_true", help="merge only with existing CLEAN and green CI")
     sub.add_parser("status")
     args = parser.parse_args()
