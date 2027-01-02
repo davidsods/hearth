@@ -1,0 +1,80 @@
+name: hea668-followup-click-by-name
+cases:
+  - name: hea668-click-uses-the-last-page
+    inputs:
+      preturns:
+        - Open https://shop.example/ and click Missing
+        - Open https://shop.example/help and click Missing
+      prompt: Now click Returns
+    metadata:
+      <<: &live
+        source: HEA-668
+        area: multi-turn
+        HEARTH_NB_THREAD_HISTORY_ENABLED: true
+        HEARTH_NB_BROWSER_ENABLED: true
+        HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+        HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED: true
+        ci_skip_hermetic: true
+        expected_skip_reason: Requires local Chromium and Ollama. The chat regression tests use a synthetic shop offline.
+      browser_eval_pages: &pages
+        /: '<h1>Shop</h1><a href="/old-returns">Returns</a>'
+        /help: |
+          <h1>Help</h1><a href="/returns">Returns</a>
+          <a href="/orders/status">Order status</a><a href="/orders/history">Order history</a>
+        /returns: '<h1>Returns</h1><p>Return unused lamps within 45 days.</p>'
+        /orders/status: '<h1>Order status</h1><p>Your lamp has shipped.</p>'
+        /orders/history: '<h1>Order history</h1><p>You ordered two lamps.</p>'
+        /draft: |
+          <h1>Draft</h1><form method="post" action="/done">
+            <label><input id="wrap" name="wrap" type="checkbox">Gift wrap</label>
+            <button id="done" type="submit">Submit order</button>
+          </form>
+      browser_benchmark:
+        synthetic_origin: https://shop.example
+        gets: [/, /help, /returns]
+    evaluators:
+      - BrowserBenchmarkCheck: {}
+
+  - name: hea668-tap-opens-the-named-link
+    inputs:
+      preturns: [Open https://shop.example/help and click Missing]
+      prompt: tap Returns
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_benchmark:
+        synthetic_origin: https://shop.example
+        gets: [/help, /returns]
+    evaluators:
+      - BrowserBenchmarkCheck: {}
+
+  - name: hea668-bare-answer-selects-an-offered-choice
+    inputs:
+      preturns:
+        - Open https://shop.example/help and click Order
+        - Order
+      prompt: Order history
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_benchmark:
+        synthetic_origin: https://shop.example
+        gets: [/help, /orders/history]
+    evaluators:
+      - BrowserBenchmarkCheck: {}
+
+  - name: hea668-tick-checks-the-box-locally
+    inputs:
+      preturns: [Open https://shop.example/draft and click Missing]
+      prompt: tick Gift wrap
+    metadata:
+      <<: *live
+      browser_eval_pages: *pages
+      browser_benchmark:
+        synthetic_origin: https://shop.example
+        gets: [/draft]
+        draft_path: /draft
+        controls: {wrap: true}
+    evaluators:
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['checked']

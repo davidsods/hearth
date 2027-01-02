@@ -16,7 +16,10 @@ from hearth_nb.approvals import (
     approval_appeared_mid_turn,
     resolve_approval_reply,
 )
-from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled, nb_browser_enabled
+from hearth_nb.flags import (
+    flag_env_value, nb_browser_actions_enabled, nb_browser_click_by_name_enabled, nb_browser_enabled,
+    nb_browser_signed_in_profile_enabled,
+)
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
@@ -65,6 +68,7 @@ async def prepare_turn_context(
     from hearth_nb.skills import loader as skill_loader
     from hearth_nb.tools.apple_notes_write import FLAG as NOTES_WRITE_FLAG, notes_write_request, request_notes_write
 
+    route_supplied = turn_route is not None or registry is not None
     text_turn = model_user_text is None and inbound_document_view is None and not uploaded_file_context
     write_request = notes_write_request(user_text) if text_turn else None
     parsed_bound = parse_bound_confirmation(user_text)
@@ -529,7 +533,7 @@ async def prepare_turn_context(
     if not state.user_text:
         state.user_text = user_text
     if nb_browser_enabled():
-        from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session, take_browser_session
+        from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, set_browser_session, take_browser_session
 
         begin_browser_turn(
             user_text, page_observations=state.page_observations,
@@ -537,7 +541,24 @@ async def prepare_turn_context(
                 settings, trace_channel, chat_id, user_id, text_turn=text_turn,
             ),
         )
-        if nb_browser_actions_enabled() and telegram_message_ids and user_id:
+        followup = False
+        if (
+            nb_browser_actions_enabled() and nb_browser_click_by_name_enabled()
+            and not nb_browser_signed_in_profile_enabled() and user_id and text_turn
+            and doc_view is None and not file_context and _typed_chat_turn(user_text)
+            and (scope := browser_host_scope()) is not None
+        ):
+            followup = scope.bind_followup(
+                (str(settings.data_dir), trace_channel, str(chat_id), str(user_id)),
+                allow_action=not route_supplied,
+            )
+        if followup:
+            from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
+
+            turn_route = TurnRoute(
+                tool_allowlist=BROWSER_READ_INTENT_TOOLS | {"browser_click"}, omit_model_history=True,
+            )
+        elif nb_browser_actions_enabled() and telegram_message_ids and user_id:
             set_browser_session(take_browser_session((chat_id, str(user_id))))
     from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
 
@@ -639,21 +660,26 @@ def _owner_typed_private_turn(
     settings: Any, trace_channel: str, chat_id: str, user_id: str | None, *, text_turn: bool,
 ) -> bool:
     """HEA-292: mirror memory bootstrap private_owner_turn for the signed-in browser gate."""
-    from hearth_nb.approvals import _TELEGRAM_VOICE_REPLY
-    from hearth_nb.memory_learn import _is_chat_text
-    from hearth_nb.scheduled_tasks.guard import scheduled_run_active
-    from hearth_nb.send_turn import in_media_caption_turn
     from hearth_nb.traces_cli import telegram_owner_chat_id
 
-    if (
-        not text_turn or in_media_caption_turn() or scheduled_run_active() or _TELEGRAM_VOICE_REPLY.get()
-        or not _is_chat_text(_reminder_turn_text())
-    ):
+    if not text_turn or not _typed_chat_turn(_reminder_turn_text()):
         return False
     if trace_channel == "hearth-nb":
         return True
     owner = telegram_owner_chat_id(settings) if trace_channel == "telegram" else None
     return owner is not None and owner > 0 and bool(user_id) and str(user_id) == str(chat_id) == str(owner)
+
+
+def _typed_chat_turn(user_text: str) -> bool:
+    from hearth_nb.approvals import _TELEGRAM_VOICE_REPLY
+    from hearth_nb.memory_learn import _is_chat_text
+    from hearth_nb.scheduled_tasks.guard import scheduled_run_active
+    from hearth_nb.send_turn import in_media_caption_turn
+
+    return (
+        _is_chat_text(user_text) and not in_media_caption_turn() and not scheduled_run_active()
+        and not _TELEGRAM_VOICE_REPLY.get()
+    )
 
 
 def _reminder_turn_text() -> str:

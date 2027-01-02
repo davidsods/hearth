@@ -114,6 +114,10 @@ async def teardown_browser_then_provider(
     set_reminder_turn_context(None)
     try:
         try:
+            from hearth_nb.browser.runtime import browser_host_scope
+
+            if cancellation is None and (scope := browser_host_scope()) is not None:
+                scope.remember_followup_page()
             await _close_browser_turn_session_if_enabled()
         except asyncio.CancelledError as exc:
             cancellation = exc
