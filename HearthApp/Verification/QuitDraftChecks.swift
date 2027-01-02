@@ -14,11 +14,14 @@ import SwiftUI
 }
 
 @main @MainActor enum QuitDraftChecks {
-    struct Fixture: Decodable { let prompt, unsent, inFlight, reply: String }
+    struct Fixture: Decodable {
+        let prompt, unsent, inFlight, reply: String
+        let shippedDefaults: Bool?
+    }
 
     static func main() {
         UserDefaults.standard.register(defaults: [OnboardingStore.completedKey: true, MacWorkspace.flag: false,
-                                                  WorkspaceChats.stopReplyFlag: false, AppLock.flag: false])
+                                                  AppLock.flag: false])
         let app = NSApplication.shared
         let delegate = HearthAppDelegate()
         app.delegate = delegate
@@ -36,15 +39,25 @@ import SwiftUI
         let args = CommandLine.arguments
         let root = URL(fileURLWithPath: args[1], isDirectory: true)
         let mode = args[2]
-        UserDefaults.standard.register(defaults: ["hearth.macChatPendingMessage.enabled": mode == "cancel"])
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let shippedDefaults = fixture.shippedDefaults == true
+        let pendingMessageFlag = "hearth.macChatPendingMessage.enabled"
+        if shippedDefaults {
+            precondition(UserDefaults.standard.object(forKey: pendingMessageFlag) == nil &&
+                         UserDefaults.standard.object(forKey: WorkspaceChats.stopReplyFlag) == nil,
+                         "The shipped defaults case requires both chat preferences to be unset")
+        } else {
+            UserDefaults.standard.register(defaults: [pendingMessageFlag: mode == "cancel",
+                                                      WorkspaceChats.stopReplyFlag: false])
+        }
+        let sentText = fixture.inFlight.trimmingCharacters(in: .whitespacesAndNewlines)
         while !HearthServices.launched { await Task.yield() }
         // Enable the workspace quit path after startup so the isolated app starts no watcher.
         UserDefaults.standard.register(defaults: [MacWorkspace.flag: true])
         let cancelled = DispatchSemaphore(value: 0)
         var release: CheckedContinuation<Void, Never>?
         let store = WorkspaceChats(support: root, reply: { messages in
-            precondition(messages.last?.content == fixture.inFlight)
+            precondition(messages.last?.content == sentText)
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { release = $0 }
                 return .init(role: "assistant", content: fixture.reply)
@@ -96,16 +109,25 @@ import SwiftUI
         store.setDraft(fixture.unsent, in: saved)
         store.setDraft(fixture.inFlight, in: draftOnly)
 
+        var send: Task<Bool, Never>?
+        if mode == "cancel" || shippedDefaults {
+            send = Task { await store.send(in: draftOnly) }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while release == nil && ContinuousClock.now < deadline { await Task.yield() }
+            precondition(release != nil, "The reply did not reach the provider")
+            let pending = store.chats.first { $0.id == draftOnly }
+            precondition(pending?.pendingMessage == sentText && pending?.draft.isEmpty == true,
+                         "The sent text did not move from the composer to the transcript")
+            precondition((pending?.pendingText != nil) == shippedDefaults,
+                         "Stop availability did not match the case")
+        }
+
         if mode == "cancel" {
-            let send = Task { await store.send(in: draftOnly) }
-            while release == nil { await Task.yield() }
-            precondition(store.chats.last?.pendingMessage == fixture.inFlight && store.chats.last?.pendingText == nil)
-            precondition(store.chats.last?.draft.isEmpty == true)
             // Exercise AppKit's termination decision while letting a late provider result run.
             precondition(delegate.applicationShouldTerminate(NSApp) == .terminateNow)
             precondition(cancelled.wait(timeout: .now()) == .success, "Quit did not cancel the reply")
             release!.resume()
-            _ = await send.value
+            _ = await send!.value
             let history = try FirstLocalChatHistory.read(from: draftOnly)
             precondition(history.isEmpty && store.chats.last?.messages.isEmpty == true)
             NSApp.terminate(nil)
@@ -130,8 +152,11 @@ import SwiftUI
         _ = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
             object: nil, queue: .main) { _ in
             precondition(window.attachedSheet == nil, "Quit left Find in Chats attached")
+            if shippedDefaults {
+                precondition(cancelled.wait(timeout: .now()) == .success, "Quit did not cancel the reply")
+            }
         }
-        print("Find in Chats open")
+        print(shippedDefaults ? "Find in Chats open with reply in flight" : "Find in Chats open")
         fflush(stdout)
         if mode == "search-menu" { Self.menuQuit() }
     }

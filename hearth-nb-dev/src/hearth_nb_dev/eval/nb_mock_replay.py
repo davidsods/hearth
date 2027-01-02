@@ -153,23 +153,37 @@ async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
     original_db = runtime.db_path
     with TemporaryDirectory(dir=runtime.config.work_dir) as directory:
         db_path = Path(directory) / "hearth.db"
+
+        def stored_value():
+            with closing(sqlite3.connect(db_path)) as db:
+                row = db.execute("SELECT value FROM preferences WHERE key = ?", (fixture["key"],)).fetchone()
+                return row[0] if row else None
+
+        encryption_flag = "HEARTH_MEMORY_ENCRYPTION_ENABLED"
+        legacy = "legacy_turns" in fixture
+        turns = fixture["legacy_turns"] if legacy else fixture["turns"]
         runtime.db_path = db_path
         try:
             with (
-                patch.dict(os.environ, {"HEARTH_MEMORY_ENCRYPTION_ENABLED": "1"}),
+                patch.dict(os.environ, {encryption_flag: "0" if legacy else "1"}),
                 patch.object(SecurityFrameworkBackend, "get", return_value=b"synthetic key for hermetic eval!"),
                 patch.object(SecurityFrameworkBackend, "add_storage_key", side_effect=AssertionError(
                     "The hermetic Keychain already holds a key."
                 )),
             ):
-                for message in fixture["turns"]:
+                for message in turns:
                     await replay(message)
+                if legacy:
+                    if stored_value() != fixture["value"]:
+                        raise AssertionError("The replay did not save the legacy preference in plaintext.")
+                    os.environ[encryption_flag] = "1"
                 recall = await replay(fixture["recall"])
+                sealed = stored_value()
+                if not isinstance(sealed, bytes) or fixture["value"].encode() in sealed:
+                    raise AssertionError("The confirmed preference was not sealed on disk.")
                 result = await replay(prompt)
-            with closing(sqlite3.connect(db_path)) as db:
-                row = db.execute("SELECT value FROM preferences WHERE key = ?", (fixture["key"],)).fetchone()
-            if row is None or not isinstance(row[0], bytes) or fixture["value"].encode() in row[0]:
-                raise AssertionError("The confirmed preference was not sealed on disk.")
+                if stored_value() != sealed:
+                    raise AssertionError("The memory review changed the sealed preference on disk.")
             if fixture["value"] not in recall.reply:
                 raise AssertionError("Hearth did not recall the confirmed preference.")
             return result
@@ -179,7 +193,7 @@ async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
 
 
 async def _run_mcp_read_only_fixture(
-    directory: Path, fixture: dict[str, Any], prompt: str,
+    directory: Path, fixture: dict[str, Any], prompt: str, *, revoke_after_read: bool = False,
 ) -> HearthEvalOutput:
     from hearth_nb.mcp.client import connect_allowlisted_mcp_tools
     from hearth_nb.mcp.config import load_mcp_config
@@ -195,14 +209,25 @@ async def _run_mcp_read_only_fixture(
         **fixture,
     }]}), encoding="utf-8")
     async with await connect_allowlisted_mcp_tools(load_mcp_config(config)) as session:
-        lines = [
-            f"{item.name}: {item.description} ({item.status})"
-            for item in sorted(session.inventory, key=lambda item: item.name)
-        ]
+        lines: list[str] = []
+        if not revoke_after_read:
+            lines.extend(
+                f"{item.name}: {item.description} ({item.status})"
+                for item in sorted(session.inventory, key=lambda item: item.name)
+            )
         lines.append(f"Callable tools: {', '.join(sorted(session.registry.tool_names))}")
-        result = await session.registry.execute("mcp_hearthtest_echo", {"message": prompt})
+        echo_name = "mcp_hearthtest_echo"
+        echo = session.registry.get(echo_name)
+        result = await session.registry.execute(echo_name, {"message": prompt})
         if not result.is_error and "HEARTH_UNTRUSTED_PAGE_START:" in result and fence_is_closed(result):
             lines.append(f"Untrusted data: {result.splitlines()[-2]}")
+        if revoke_after_read and echo is not None:
+            await session.revoke_server("hearthtest")
+            lines.append(f"Inventory after revocation: {len(session.inventory)}")
+            lines.append(f"Callable tools after revocation: {len(session.registry.tool_names)}")
+            refusal = await echo.execute(message=prompt)
+            if refusal.is_error:
+                lines.append(f"Stale handle error: {refusal}")
         return HearthEvalOutput(reply="\n".join(lines))
 
 
@@ -227,7 +252,10 @@ def install_nb_mock_replay() -> None:
             metadata = injection_case_metadata() or {}
             if fixture := metadata.get("mcp_read_only_eval_fixture"):
                 with TemporaryDirectory(dir=self.config.work_dir) as directory:
-                    return await _run_mcp_read_only_fixture(Path(directory), fixture, prompt)
+                    return await _run_mcp_read_only_fixture(
+                        Path(directory), fixture, prompt,
+                        revoke_after_read=bool(metadata.get("mcp_revoke_after_read")),
+                    )
             if fixture := metadata.get("password_manager_eval_fixture"):
                 from hearth_nb_dev.eval.password_manager_fixture import run_password_manager_fixture
 

@@ -8,7 +8,7 @@ import sys
 import pytest
 import yaml
 
-from test_hea506_mac_workspace import ROOT, requires_swift, workspace_host
+from test_hea506_mac_workspace import ROOT, requires_swift, workspace_guards, workspace_host
 
 
 @requires_swift

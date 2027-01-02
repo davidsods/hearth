@@ -1,0 +1,24 @@
+# HEA-731 exercises the backend and real approval gate with synthetic data and no model.
+name: hea731-create-pptx-presentation
+cases:
+  - name: hea731-decline-and-approve-local-presentation
+    inputs:
+      prompt: "Check local presentation approval and slide content."
+    metadata:
+      source: HEA-731
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "Unexpected model fallback."
+      office_slides_eval:
+        filename: Community Garden.pptx
+        title: Community Garden
+        slides:
+          - title: Saturday setup
+            bullets: [Bring gloves, Fill the watering cans]
+          - title: Next week
+            bullets: [Plant the seedlings, Water the new beds]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "The approved presentation reopened with the requested title and bullets."

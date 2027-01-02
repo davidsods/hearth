@@ -17,13 +17,35 @@ from test_hea506_mac_workspace import stage_workspace_guards
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.timeout(240)
-@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
-def test_hea762_quit_with_dialog_and_restore_drafts(tmp_path):
-    case = yaml.safe_load((ROOT / "evals/features/hea762-mac-quit-with-sheet-open.yaml").read_text())["cases"][0]
+@pytest.fixture(scope="module")
+def quit_harness(tmp_path_factory):
+    build_dir = tmp_path_factory.mktemp("quit-harness")
+    binary = build_dir / "HearthQuitFixture"
     app = ROOT / "HearthApp"
     project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
+    subprocess.run([
+        "swiftc", "-swift-version", "5", "-whole-module-optimization",
+        "-module-cache-path", str(build_dir / "modules"), "-o", str(binary),
+        str(app / "Verification/QuitDraftChecks.swift"),
+        str(app / "MapDirections/MapDirectionsContract.swift"),
+        *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
+          if path.name in phase.split() and path.name not in {"HearthApp.swift", "HearthServices.swift"}),
+    ], check=True, timeout=180)
+    return binary, stage_workspace_guards(build_dir)
+
+
+@pytest.mark.timeout(240)
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
+@pytest.mark.parametrize(("dataset", "shipped_defaults"), [
+    pytest.param("hea762-mac-quit-with-sheet-open", False, id="hea762-dialog-and-drafts"),
+    pytest.param("hea819-mac-quit-draft-restoration", True, id="hea819-shipped-defaults"),
+    pytest.param("hea838-mac-quit-draft-verification", True, id="hea838-recorded-reply"),
+    pytest.param("hea847-mac-quit-draft-proof", True, id="hea847-recorded-reply"),
+])
+def test_quit_with_dialog_and_restore_drafts(tmp_path, quit_harness, dataset, shipped_defaults):
+    case = yaml.safe_load((ROOT / "evals/features" / f"{dataset}.yaml").read_text())["cases"][0]
+    compiled, guards = quit_harness
     bundle = tmp_path / "HearthQuitFixture.app"
     binary = bundle / "Contents/MacOS/HearthQuitFixture"
     binary.parent.mkdir(parents=True)
@@ -32,18 +54,11 @@ def test_hea762_quit_with_dialog_and_restore_drafts(tmp_path):
         "CFBundleExecutable": binary.name,
         "CFBundlePackageType": "APPL",
     }))
-    subprocess.run([
-        "swiftc", "-swift-version", "5", "-whole-module-optimization",
-        "-module-cache-path", str(tmp_path / "modules"), "-o", str(binary),
-        str(app / "Verification/QuitDraftChecks.swift"),
-        str(app / "MapDirections/MapDirectionsContract.swift"),
-        *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
-          if path.name in phase.split() and path.name not in {"HearthApp.swift", "HearthServices.swift"}),
-    ], check=True, timeout=180)
-    guards = stage_workspace_guards(tmp_path)
+    shutil.copy2(compiled, binary)
     meta = case["metadata"]
     fixture = json.dumps(dict(prompt=case["inputs"]["prompt"], unsent=meta["unsent"],
-                              inFlight=meta["in_flight"], reply=meta["mock_reply"]))
+                              inFlight=meta["in_flight"], reply=meta["mock_reply"],
+                              shippedDefaults=shipped_defaults))
     env = dict.fromkeys(("HOME", "CFFIXED_USER_HOME", "XDG_CONFIG_HOME", "TMPDIR"), str(tmp_path))
     env["PATH"] = "/usr/bin:/bin"
 
@@ -59,7 +74,8 @@ def test_hea762_quit_with_dialog_and_restore_drafts(tmp_path):
             process.stdin.write(fixture)
             process.stdin.close()
             assert select.select([process.stdout], [], [], 5)[0], "Find in Chats did not open"
-            assert process.stdout.readline().strip() == "Find in Chats open"
+            ready = "Find in Chats open with reply in flight" if shipped_defaults else "Find in Chats open"
+            assert process.stdout.readline().strip() == ready, f"Quit harness exit status: {process.poll()}"
             start = time.monotonic()
             quit_result = subprocess.run(
                 ["osascript", "-e", f'tell application {json.dumps(str(bundle))} to quit'],
@@ -79,6 +95,7 @@ def test_hea762_quit_with_dialog_and_restore_drafts(tmp_path):
         launch("reopen", "search-fallback")
     else:
         launch("reopen", "search")
-    launch("modal", "modal")
+    if not shipped_defaults:
+        launch("modal", "modal")
     launch("cancel", "cancel")
     launch("reopen", "cancel")

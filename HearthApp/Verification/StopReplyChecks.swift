@@ -51,6 +51,27 @@ struct StopReplyChecks {
         return view.subviews.contains { containsTranscript(text, in: $0) }
     }
 
+    static func attribute(_ selector: String, of node: NSObject) -> Any? {
+        let method = NSSelectorFromString(selector)
+        guard node.responds(to: method) else { return nil }
+        return node.perform(method)?.takeUnretainedValue()
+    }
+    static func accessibleNode(containing text: String, in node: NSObject, button: Bool = false,
+                        exact: Bool = false) -> NSObject? {
+        let labels = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"]
+        if (!button || attribute("accessibilityRole", of: node) as? String == "AXButton"),
+           labels.contains(where: {
+               guard let label = attribute($0, of: node) as? String else { return false }
+               return exact ? label == text : label.contains(text)
+           }) {
+            return node
+        }
+        for child in attribute("accessibilityChildren", of: node) as? [NSObject] ?? [] {
+            if let match = accessibleNode(containing: text, in: child, button: button, exact: exact) { return match }
+        }
+        return nil
+    }
+
     static func configureReplyFlags(stop: Bool? = nil, pendingMessage: Bool? = nil) {
         // These checks share an executable name across runs. Keep their flags in memory.
         let defaults = UserDefaults.standard
@@ -61,8 +82,12 @@ struct StopReplyChecks {
     }
 
     static func verify() async throws {
-        let input = FileHandle.standardInput.readDataToEndOfFile()
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        if CommandLine.arguments.last == "checks-on" {
+            try await verifyChecksOn(root: root)
+            return
+        }
+        let input = FileHandle.standardInput.readDataToEndOfFile()
         if CommandLine.arguments.last == "ollama-stream" {
             let fixture = try JSONDecoder().decode(OllamaStreamFixture.self, from: input)
             try await verifyOllamaStream(fixture, root: root)
@@ -229,26 +254,6 @@ struct StopReplyChecks {
         window.orderFront(nil)
         defer { window.orderOut(nil); window.contentView = nil }
 
-        func attribute(_ selector: String, of node: NSObject) -> Any? {
-            let method = NSSelectorFromString(selector)
-            guard node.responds(to: method) else { return nil }
-            return node.perform(method)?.takeUnretainedValue()
-        }
-        func accessibleNode(containing text: String, in node: NSObject, button: Bool = false,
-                            exact: Bool = false) -> NSObject? {
-            let labels = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"]
-            if (!button || attribute("accessibilityRole", of: node) as? String == "AXButton"),
-               labels.contains(where: {
-                   guard let label = attribute($0, of: node) as? String else { return false }
-                   return exact ? label == text : label.contains(text)
-               }) {
-                return node
-            }
-            for child in attribute("accessibilityChildren", of: node) as? [NSObject] ?? [] {
-                if let match = accessibleNode(containing: text, in: child, button: button, exact: exact) { return match }
-            }
-            return nil
-        }
         func renderedMarkdown(in node: NSView) -> Bool {
             if let text = node as? NSTextView, text.string == fixture.copiedText { return true }
             return node.subviews.contains { renderedMarkdown(in: $0) }
@@ -465,7 +470,7 @@ struct StopReplyChecks {
         let corrected = prompt + " people"
         let saved = guarded + " people"
         try await pressReturn(shift: false)
-        try await waitUntil { pending[corrected] != nil }
+        try await waitUntil("the edited retry") { pending[corrected] != nil }
         store.stopText(in: first, task: stopped)
         precondition(store.chats[0].pendingText != nil && store.chats[0].pendingText != stopped)
         let retry = store.chats[0].pendingText!
@@ -548,17 +553,111 @@ struct StopReplyChecks {
         }
     }
 
-    static func waitUntil(_ condition: () -> Bool) async throws {
+    static func waitUntil(_ description: String = "the native workspace",
+                          timeout: Duration = .seconds(3), _ condition: () -> Bool) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(3)
+        let deadline = clock.now + timeout
         while !condition() {
-            precondition(clock.now < deadline, "Timed out waiting for the native workspace")
+            precondition(clock.now < deadline, "Timed out waiting for \(description)")
             try await Task.sleep(for: .milliseconds(10))
         }
     }
 
+    static func verifyChecksOn(root: URL) async throws {
+        configureReplyFlags()
+        let data = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        try ConnectionScopes(calendar: .init(id: "synthetic", label: "Test calendar")).save(in: root)
+        let python = URL(fileURLWithPath: CommandLine.arguments[2])
+        let vet = "Remind me to call the vet tomorrow at 3 pm"
+        let calendar = "Give me a heads-up the night before if my first meeting starts before 9 AM."
+        var classified: CheckedContinuation<Void, Never>?
+        var submitted: CheckedContinuation<Void, Never>?
+        func helper(_ payload: [String: String], at: String = "2030-01-07T10:00", deliverReminders: Bool = false) async throws -> String {
+            var input = payload
+            input["at"] = at
+            var environment = ProcessInfo.processInfo.environment.merging([
+                "HEARTH_DATA_DIR": data.path, "HEARTH_NB_CONNECTION_SCOPES": "1",
+            ]) { _, value in value }
+            if deliverReminders { environment["HEARTH_NB_MAC_CHECKS_ENABLED"] = "1" }
+            let output = try await MacChecks.output(executable: python,
+                arguments: ["-m", "hearth_nb_dev.eval.mac_experience_driver"],
+                environment: environment, directory: root, input: JSONEncoder().encode(input))
+            return try JSONDecoder().decode(DaemonManager.MacCheckReply.self, from: output).reply
+        }
+        let defaults = UserDefaults.standard
+        var arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments[MacWorkspace.flag] = true
+        defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+        let daemon = DaemonManager(paths: HearthPaths(support: root))
+        func make() -> WorkspaceChats {
+            WorkspaceChats(support: root, reply: { _ in fatalError("Unexpected late fallback") },
+                guardRoot: guardRoot, python: python, runtime: .init(enabled: { daemon.macChecksEnabled }, running: { true },
+                    run: { payload in
+                        let response = try await helper(payload)
+                        if payload["text"] == vet {
+                            await withCheckedContinuation { classified = $0 }
+                        }
+                        if payload["action"] == "submit" {
+                            await withCheckedContinuation { submitted = $0 }
+                        }
+                        return response
+                    }))
+        }
+        let store = make()
+        let origin = store.create()!, other = store.create()!
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        let view = NSHostingView(rootView: MacWorkspace(store: store, connectionStatus: { _, _ in fatalError("Permission") }))
+        window.contentView = view
+        window.ignoresMouseEvents = true
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        store.open(chat: origin.lastPathComponent, update: "latest")
+        try await waitUntil("the origin composer") {
+            view.layoutSubtreeIfNeeded()
+            return store.target == nil && field(in: view)?.isEnabled == true
+        }
+        store.setDraft(vet, in: origin)
+        let started = ContinuousClock.now
+        let send = Task { await store.send(in: origin) }
+        try await waitUntil("the Stop button with default checks", timeout: .seconds(1)) {
+            view.layoutSubtreeIfNeeded()
+            return accessibleNode(containing: "Stop", in: view, button: true, exact: true) != nil
+        }
+        precondition(ContinuousClock.now - started < .seconds(1))
+        try await waitUntil("vet reminder classification", timeout: .seconds(10)) { classified != nil }
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: ".",
+            charactersIgnoringModifiers: ".", isARepeat: false, keyCode: 47)!
+        precondition(window.performKeyEquivalent(with: key), "Command-period did not stop classification")
+        try await waitUntil("the restored editable draft") { field(in: view)?.stringValue == vet && field(in: view)?.isEnabled == true }
+        classified!.resume()
+        let finished = await send.value
+        let history = try FirstLocalChatHistory.read(from: origin)
+        precondition(!finished && history.isEmpty && store.savedCheck(in: origin) == nil)
+        _ = try await helper(["action": "tick"], at: "2030-01-08T15:01", deliverReminders: true)
+        guard let scheduled = MacChecks.load(in: root) else { fatalError("The scheduler did not publish its results") }
+        precondition(scheduled.updates.isEmpty, "The stopped reminder fired")
+        store.setDraft(calendar, in: origin)
+        let change = Task { await store.send(in: origin) }
+        try await waitUntil("the saved calendar check", timeout: .seconds(10)) { submitted != nil }
+        precondition(window.performKeyEquivalent(with: key), "Command-period did not reach the submitted turn")
+        store.open(chat: other.lastPathComponent, update: "latest")
+        submitted!.resume()
+        let reconciled = await change.value
+        precondition(reconciled && store.check(in: origin)?.state == .proposed && store.check(in: other) == nil)
+        let reopened = make()
+        await reopened.refreshChecks()
+        precondition(reopened.check(in: origin)?.state == .proposed && reopened.check(in: other) == nil)
+        await store.act(.approve, in: origin)
+        await reopened.refreshChecks()
+        precondition(reopened.savedCheck(in: origin)?.state == .on, "Existing approval did not activate the saved check")
+    }
+
     static func verifyHelperFallback(_ fixture: Fixture, root: URL) async throws {
-        // Even if the helper falls through to a text response, checks-enabled turns stay outside Stop.
+        // Stop remains available throughout classification and ordinary reply fallback.
         for disableDuringHelper in [false, true] {
             var enabled = true
             var helper: CheckedContinuation<String, Never>?
@@ -574,19 +673,19 @@ struct StopReplyChecks {
             let id = checks.create()!
             checks.setDraft(fixture.other, in: id)
             let send = Task { await checks.send(in: id) }
-            while helper == nil { await Task.yield() }
-            precondition(checks.checksEnabled && checks.chats[0].pendingText == nil)
+            try await waitUntil { helper != nil }
+            precondition(checks.checksEnabled && checks.chats[0].pendingText != nil)
             if disableDuringHelper {
                 enabled = false
                 let watcher = Task { await checks.watchChecks() }
-                while checks.checksEnabled { await Task.yield() }
+                try await waitUntil { !checks.checksEnabled }
                 watcher.cancel()
                 await watcher.value
             }
             helper!.resume(returning: "")
-            while release == nil { await Task.yield() }
-            precondition(checks.chats[0].sending && checks.chats[0].pendingText == nil,
-                         "A turn that attempted the helper exposed Stop during fallback")
+            try await waitUntil { release != nil }
+            precondition(checks.chats[0].sending && checks.chats[0].pendingText != nil,
+                         "Stop disappeared during reply fallback")
             release!.resume()
             _ = await send.value
             precondition(checks.chats[0].messages.count == 2)

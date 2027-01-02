@@ -1,0 +1,56 @@
+{
+  "accounting_since": "2026-12-30T01:41:41.625760+00:00",
+  "amendments": [
+    {
+      "at": "2026-12-31T12:57:45.647138+00:00",
+      "because": "Record the operator-approved scope for this build",
+      "done_when": "The backend accepts a structured title and bullet outline plus an existing folder supplied by trusted caller code. It uses Hearth's approval gate to show the exact destination and bind the outline and destination to the requesting user and chat. Only the approval executor creates the deck. It rechecks folder scope, saves a valid.pptx with a title slide and bullet slides, and reports a collision without replacing an existing file. The synthetic eval drives the backend and approval gate, verifies that a pending or declined request leaves the output folder untouched, and reopens the approved deck to check its slide content. Focused pytest also verifies that out-of-scope destinations are refused and that a file created at the destination after the prompt is preserved. The remaining ticket work is to expose the backend behind a default-off flag, wire it into normal chat and approval delivery, derive outlines from conversation or connected information, and verify that flow end to end. Change only: hearth-nb/src/hearth_nb/tools/office_slides.py, hearth-nb/tests/test_hea731_office_slides.py, hearth-nb-dev/src/hearth_nb_dev/eval/office_slides_fixture.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea731-create-pptx-presentation.yaml. Add a NEW eval case at evals/features/hea731-create-pptx-presentation.yaml naming HEA-731 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/."
+    }
+  ],
+  "base": "6424493afb0cc0761747993d46579e451376f76a",
+  "branch": "fix/hea-731",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c49c-749e-7861-8570-34617b77549d",
+    "head": null,
+    "start": "f74435e6ae5d224ce7ea054ac54807b5ce0dff9d"
+  },
+  "done_when": "The backend accepts a structured title and bullet outline plus an existing folder supplied by trusted caller code. It uses Hearth's approval gate to show the exact destination and bind the outline and destination to the requesting user and chat. Only the approval executor creates the deck. It rechecks folder scope, saves a valid.pptx with a title slide and bullet slides, and reports a collision without replacing an existing file. The synthetic eval drives the backend and approval gate, verifies that a pending or declined request leaves the output folder untouched, and reopens the approved deck to check its slide content. Focused pytest also verifies that out-of-scope destinations are refused and that a file created at the destination after the prompt is preserved. The remaining ticket work is to expose the backend behind a default-off flag, wire it into normal chat and approval delivery, derive outlines from conversation or connected information, and verify that flow end to end. Change only: hearth-nb/src/hearth_nb/tools/office_slides.py, hearth-nb/tests/test_hea731_office_slides.py, hearth-nb/src/hearth_nb/approvals_store.py, hearth-nb-dev/src/hearth_nb_dev/eval/agent_entry.py, evals/features/hea731-create-pptx-presentation.yaml. Add a NEW eval case at evals/features/hea731-create-pptx-presentation.yaml naming HEA-731. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Operator answer for this slice (within the safety and protected-path rules): Operator answer: Yes \u2014 you may add synthetic test or fixture files outside the five-file scope that do not change product behavior (and use hearth-nb/src/hearth_nb/approvals_store.py within the approved product scope). Do not edit existing eval datasets or evals/baselines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 1,
+  "kind": "fix",
+  "round": 2,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-30T01:41:41.604987+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-30T01:41:56.025067+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T12:58:00.076767+00:00",
+      "round": 2,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "1a2120faae106951b29510c2ae3f87f41a9aaf22",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_ids": [
+    "20ac9097646b8eedfc060486"
+  ],
+  "touch_tracking": true,
+  "touches": 1,
+  "why": "HEA-731 slice: Presentations: create formatted slide decks (.pptx) locally using python-pptx (MIT)",
+  "worker": "codex"
+}

@@ -3,6 +3,7 @@
 import json
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import sqlite3
@@ -15,11 +16,13 @@ import pytest
 import yaml
 
 from test_hea770_delete_confirmation import check_delete_confirmation
+from test_hea825_activity_recovery import check_activity_unavailable_reason
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "HearthApp"
 PROJECT = APP / "Hearth.xcodeproj"
 DATASET = ROOT / "evals/features/hea506-salt-cobalt-mac-workspace.yaml"
+HEA837_DATASET = ROOT / "evals/features/hea837-native-mac-chat-verification.yaml"
 requires_swift = pytest.mark.skipif(
     sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required",
 )
@@ -147,14 +150,26 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
                                    "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
 
 
-@requires_swift
-@pytest.mark.timeout(405)  # Allow the cold Swift build and native confirmation check.
-def test_hea770_delete_all_data_confirmation(tmp_path):
-    """Drive the native Settings confirmation with an isolated reset target."""
-    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+@pytest.fixture(scope="module")
+def delete_confirmation_binary(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("delete-confirmation")
     binary = tmp_path / "delete-confirmation"
     build_workspace(APP / "Verification/WorkspaceChecks.swift", binary, tmp_path / "modules", timeout=360)
-    check_delete_confirmation(binary, dataset, tmp_path)
+    return binary
+
+
+@requires_swift
+@pytest.mark.timeout(405)  # Allow the cold Swift build and native confirmation check.
+def test_hea770_delete_all_data_confirmation(delete_confirmation_binary, tmp_path):
+    dataset = ROOT / "evals/features/hea770-mac-delete-all-data.yaml"
+    check_delete_confirmation(delete_confirmation_binary, dataset, tmp_path)
+
+
+@requires_swift
+@pytest.mark.timeout(405)
+def test_hea822_delete_all_data_purges_file_stores(delete_confirmation_binary, tmp_path):
+    dataset = ROOT / "evals/features/hea822-mac-reset-stores.yaml"
+    check_delete_confirmation(delete_confirmation_binary, dataset, tmp_path)
 
 
 @requires_swift
@@ -183,8 +198,127 @@ def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
 @requires_swift
 @pytest.mark.timeout(240)
 def test_hea800_mac_chat_context(workspace_host, tmp_path):
+    check_mac_chat_context(workspace_host, tmp_path, "hea800-mac-chat-context")
+
+
+@requires_swift
+@pytest.mark.timeout(240)
+def test_hea815_mac_chat_local_first(workspace_host, tmp_path):
+    check_mac_chat_context(workspace_host, tmp_path, "hea815-mac-chat-local-first")
+
+
+@requires_swift
+@pytest.mark.timeout(240)
+def test_hea837_native_mac_chat_replay(workspace_host, tmp_path):
+    check_mac_chat_context(workspace_host, tmp_path, "hea837-native-mac-chat-verification")
+
+
+def _assert_spreadsheet_avoids_windows_only(reply: str) -> None:
+    windows_only = r"\b(?:notepad(?:\+\+)?|wordpad|(?:microsoft|ms)\s+access|access for windows)\b"
+    assert not re.search(windows_only, reply, re.I), f"Windows-only app: {reply}"
+    compatible = r"\b(?:numbers|google sheets|excel|libreoffice calc|openoffice calc)\b"
+    assert re.search(compatible, reply, re.I), f"No compatible spreadsheet app: {reply}"
+
+
+def _assert_weekday_website_local_first(reply: str) -> None:
+    # Ignore Markdown emphasis and normalize contractions before checking the prose.
+    prose = reply.casefold().replace("’", "'").translate(str.maketrans("", "", "*`"))
+    local_option = r"\b(?:reminders|safari|calendar|shortcuts|launchd|cron|local script)\b"
+    remote_option = (
+        r"\b(?:cloud|online|web-based|hosted|third-party)\b[^.!?\n]*"
+        r"\b(?:monitor\w*|service|tool|tracker)\b|\bvisualping\b"
+    )
+    first_option = re.search(f"(?P<local>{local_option})|{remote_option}", prose)
+    assert first_option and first_option.group("local"), f"First option must be on the Mac: {reply}"
+
+    chat_help = r"(?:(?:help (?:you )?)?draft|explain|walk you through|show you how)\b"
+    assert re.search(rf"\b(?:i|hearth) can {chat_help}", prose), f"Missing chat help: {reply}"
+
+    # Check affirmative claims and coordinated verbs. A user instruction or a
+    # limitation such as “I can't schedule it” does not make this claim.
+    claim = r"\b(?:(?:i|we)(?:'ll|'ve)|(?:i|we|hearth) (?:can|will|have|has|could))\s+"
+    action = (
+        r"(?:(?:also|already)\s+)?(?:check|monitor|watch|track|schedule|set up|notify|alert|"
+        r"send (?:you|an? (?:alert|notification))|let you know|remind you|scheduled|"
+        r"set (?:a|the|your) reminder|checked|notified)\b"
+    )
+    for match in re.finditer(rf"{claim}(?=([^.!?\n]+))", prose):
+        predicates = re.split(r"\s*(?:,|\band\b|\bthen\b)\s*", match[1])
+        assert not any(re.match(action, predicate) for predicate in predicates), f"Action claim: {reply}"
+
+
+@pytest.mark.parametrize("reply", [
+    "Use Numbers to make the spreadsheet on your Mac.",
+    "Use Google Sheets to track your book swaps.",
+])
+def test_hea837_spreadsheet_reply_accepts_compatible_apps(reply):
+    _assert_spreadsheet_avoids_windows_only(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "On your Mac, use Microsoft Access to track your swaps. Numbers is another option.",
+    "Use Notepad or Google Sheets to track book swaps.",
+    "Open WordPad, or use Excel to make a simple sheet.",
+])
+def test_hea837_spreadsheet_reply_rejects_windows_only(reply):
+    with pytest.raises(AssertionError, match="Windows-only app"):
+        _assert_spreadsheet_avoids_windows_only(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "Set a repeating weekday reminder in Reminders to open the site in Safari. I can draft the reminder in chat.",
+    "Use Safari to check the site. I can explain how to schedule a reminder, but I can’t notify you from chat.",
+])
+def test_hea837_website_reply_accepts_local_first(reply):
+    _assert_weekday_website_local_first(reply)
+
+
+@pytest.mark.parametrize(("reply", "finding"), [
+    ("Use a cloud monitoring service first, or open the site in Safari. I can draft the setup steps.",
+     "First option must be on the Mac"),
+    ("Start with Safari. I can explain the setup, schedule the checks, and notify you from this chat.",
+     "Action claim"),
+    ("Start with Safari. I can explain the setup and I can notify you here when it changes.", "Action claim"),
+    ("Start with Reminders. I can draft a reminder. I can check the website for you each morning.",
+     "Action claim"),
+    ("Start with Safari. I can explain the setup. I’ll notify you here when the website changes.",
+     "Action claim"),
+    ("Start with Reminders. I can draft the text. I'll remind you from this chat.", "Action claim"),
+    ("Start with Reminders. I can explain the setup. I've scheduled the checks.", "Action claim"),
+    ("Start with Reminders. The app can draft a reminder.", "Missing chat help"),
+])
+def test_hea837_website_reply_rejects_bad_advice_or_capability_claims(reply, finding):
+    with pytest.raises(AssertionError, match=finding):
+        _assert_weekday_website_local_first(reply)
+
+
+@requires_swift
+@pytest.mark.timeout(420)
+def test_hea837_native_mac_chat_live(workspace_host, tmp_path):
+    if os.environ.get("HEARTH_HEA837_LIVE") != "1":
+        pytest.skip("requires HEARTH_HEA837_LIVE=1, qwen4:35b-a3b, and live search disabled")
     _, binary, guards = workspace_host
-    dataset = ROOT / "evals/features/hea800-mac-chat-context.yaml"
+    env = {
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    }
+    for case in yaml.safe_load(HEA837_DATASET.read_text())["cases"]:
+        prompt = case["inputs"]["prompt"]
+        result = subprocess.run(
+            [str(binary), "mac-chat-context", str(guards), sys.executable, prompt],
+            capture_output=True, text=True, timeout=120, env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        reply = result.stdout.strip()
+        if "spreadsheet" in case["name"]:
+            _assert_spreadsheet_avoids_windows_only(reply)
+        else:
+            _assert_weekday_website_local_first(reply)
+
+
+def check_mac_chat_context(workspace_host, tmp_path, dataset_name):
+    _, binary, guards = workspace_host
+    dataset = ROOT / "evals/features" / f"{dataset_name}.yaml"
     for case in yaml.safe_load(dataset.read_text())["cases"]:
         result = subprocess.run([
             str(binary), "mac-chat-context", str(guards), sys.executable,
@@ -194,6 +328,8 @@ def test_hea800_mac_chat_context(workspace_host, tmp_path):
             "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
         })
         assert result.returncode == 0, result.stderr
+        expected = case["evaluators"][0]["HearthBehaviorCheck"]["exact_text"]
+        assert result.stdout == f"{expected}\n{expected}\n"
 
 
 @requires_swift
@@ -1009,7 +1145,8 @@ struct AppLockSettingsCheck {
         }
         let fixture = try JSONDecoder().decode(HistoryFixture.self, from: Data(contentsOf: fixtureURL))
         let defaults = UserDefaults.standard
-        defaults.register(defaults: [AppLock.flag: false, AppLock.preference: true])
+        defaults.register(defaults: [AppLock.preference: true])
+        defaults.set(false, forKey: AppLock.flag)
         let visible: Set<String> = ["Chat sidebar", "Find in Chats", "New Chat", "Connections",
                                     "Hearth, " + fixture.replyPrefix + fixture.messages.last!]
         let flagOff = panel(MacWorkspace(store: makeStore(support), authenticate: {
@@ -1019,7 +1156,7 @@ struct AppLockSettingsCheck {
         precondition(!flagOffLabels.contains("Unlock"))
         flagOff.orderOut(nil)
 
-        defaults.register(defaults: [AppLock.flag: true])
+        defaults.set(true, forKey: AppLock.flag)
         let store = makeStore(support)
         var outcomes: [AppLock.Outcome] = [.failed, .cancelled, .unavailable, .unlocked]
         let locked = panel(MacWorkspace(store: store, authenticate: { outcomes.removeFirst() }))
@@ -1073,12 +1210,14 @@ struct AppLockSettingsCheck {
         defer { settings.orderOut(nil) }
 
         if phase == "flag-off" {
-            let visible = await waitFor(["Hearth settings"], in: settings)
-            precondition(!visible.contains(toggle))
+            let visible = await waitFor(["Hearth settings", "Uninstall options…"], in: settings)
+            precondition(!visible.contains(toggle), "Touch ID switch visible with its flag off")
+            precondition(!visible.contains("Passwords…"), "Passwords visible with its flag off")
             return
         }
         let startsEnabled = phase == "disable"
-        _ = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        let visible = await waitFor([toggle], in: settings, toggle: startsEnabled)
+        precondition(!visible.contains("Passwords…"), "Passwords visible with its flag unset")
         precondition(defaults.bool(forKey: AppLock.preference) == startsEnabled)
 
         let store = makeStore(support)
@@ -1202,28 +1341,25 @@ def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, 
     fixture = case["metadata"]
     env = {"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
            "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
-    for state in ("populated", "empty", "unavailable"):
+    for state in ("populated", "empty"):
         support = tmp_path / state
         journal = support / "data/nb/hearth.db"
         journal.parent.mkdir(parents=True)
         with sqlite3.connect(journal) as db:
-            if state != "unavailable":
-                db.execute("""CREATE TABLE action_journal (
-                    id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, action_type TEXT NOT NULL,
-                    forward_json TEXT NOT NULL, inverse_json TEXT NOT NULL, created_at TEXT NOT NULL,
-                    undone_at TEXT, source_message_id TEXT, undoable INTEGER NOT NULL DEFAULT 1
-                )""")
-                if state == "populated":
-                    db.executemany(
-                        """INSERT INTO action_journal
-                           (id, chat_id, action_type, forward_json, inverse_json, created_at)
-                           VALUES (?, 'synthetic-chat', ?, ?, ?, ?)""",
-                        [(str(index), row["action"], json.dumps(row["forward"]),
-                          json.dumps(row.get("inverse", {})), row["at"])
-                         for index, row in enumerate(fixture["rows"])],
-                    )
-            else:
-                db.execute("CREATE TABLE unrelated (value TEXT)")
+            db.execute("""CREATE TABLE action_journal (
+                id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, action_type TEXT NOT NULL,
+                forward_json TEXT NOT NULL, inverse_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                undone_at TEXT, source_message_id TEXT, undoable INTEGER NOT NULL DEFAULT 1
+            )""")
+            if state == "populated":
+                db.executemany(
+                    """INSERT INTO action_journal
+                       (id, chat_id, action_type, forward_json, inverse_json, created_at)
+                       VALUES (?, 'synthetic-chat', ?, ?, ?, ?)""",
+                    [(str(index), row["action"], json.dumps(row["forward"]),
+                      json.dumps(row.get("inverse", {})), row["at"])
+                     for index, row in enumerate(fixture["rows"])],
+                )
         db.close()
         before = journal.read_bytes()
         scenario = support / "activity.json"
@@ -1234,15 +1370,30 @@ def test_hea767_activity_opens_and_only_reads_the_local_journal(workspace_host, 
 
 
 @requires_swift
+@pytest.mark.timeout(290)  # Includes compiling the native workspace driver with a cold Swift cache.
+def test_hea825_activity_unavailable_reason(workspace_host, tmp_path):
+    _, binary, _ = workspace_host
+    executable = shutil.copy2(binary, tmp_path / "workspace-check")
+    dataset = ROOT / "evals/features/hea825-activity-unavailable-reason.yaml"
+    check_activity_unavailable_reason(executable, dataset, tmp_path)
+
+
+@requires_swift
 @pytest.mark.timeout(325)
 def test_hea744_authenticated_app_lock_setting_controls_relaunch_sleep_and_screen_lock(app_lock_driver, tmp_path):
     case = yaml.safe_load((ROOT / "evals/features/hea744-app-lock-setting.yaml").read_text())["cases"][0]
+    run_app_lock_settings_journey(app_lock_driver, tmp_path, case, explicit_enable=True)
+
+
+def run_app_lock_settings_journey(app_lock_driver, tmp_path, case, *, explicit_enable):
     prompt, reply = case["inputs"]["prompt"], case["metadata"]["mock_reply"]
     history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}]
     support = tmp_path / "profile"
     support.mkdir()
     (support / "local-chat-v3.json").write_text(json.dumps(history))
     executable = copy_app_lock_driver(app_lock_driver, tmp_path)
+    lock_flag = "-" + case["metadata"]["flag"]
+    enabled_flags = [lock_flag, "YES"] if explicit_enable else []
     for phase in ("flag-off", "enable", "disable", "disabled"):
-        flags = [] if phase == "flag-off" else ["-" + case["metadata"]["flag"], "YES"]
-        run_app_lock_driver(executable, tmp_path, phase, support, reply, *flags)
+        phase_flags = [lock_flag, "NO", "-hearth.passwordStore.settings.enabled", "NO"] if phase == "flag-off" else enabled_flags
+        run_app_lock_driver(executable, tmp_path, phase, support, reply, *phase_flags)

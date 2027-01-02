@@ -84,6 +84,12 @@ def test_memory_review_migrates_and_scrubs_then_corrects_and_forgets(memory, mon
 
     with closing(sqlite3.connect(path)) as db:
         sealed_preferences = db.execute("SELECT value FROM preferences ORDER BY key").fetchall()
+    assert all(isinstance(value, bytes) for (value,) in sealed_preferences)
+    reset_hearth_db_cache_for_tests()
+    assert review == say("What do you remember about me?")
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT value FROM preferences ORDER BY key").fetchall() == sealed_preferences
+
     reset_hearth_db_cache_for_tests()
     monkeypatch.setenv(_FLAG, "false")
     store = HearthDbStore(path)

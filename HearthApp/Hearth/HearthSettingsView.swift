@@ -5,6 +5,18 @@ import SwiftUI
 @MainActor @Observable
 final class SettingsNavigation {
     private(set) var request: UUID?
+    private(set) var advancedRequested = false
+
+    func openAdvanced() {
+        advancedRequested = true
+        HearthAppNavigation.openHearthSettings()
+    }
+
+    func consumeAdvanced() -> Bool {
+        guard advancedRequested else { return false }
+        advancedRequested = false
+        return true
+    }
 
     func openConnections(available: Bool, presentWorkspace: () -> Void) {
         guard available else { return }
@@ -35,7 +47,7 @@ struct HearthSettingsView: View {
             navigation.openConnections(available: appState.canOpenWorkspace) {
                 NotificationCenter.default.post(name: .hearthOpenWorkspace, object: nil)
             }
-        }, perform: { StatusMenuModel.perform($0, appState: appState) })
+        }, perform: { StatusMenuModel.perform($0, appState: appState) }, navigation: navigation)
     }
 }
 
@@ -46,6 +58,7 @@ struct SettingsContent: View {
     let onboarding: Bool
     let openConnections: () -> Void
     let perform: (StatusMenuCommand) -> Void
+    var navigation: SettingsNavigation? = nil
     var passwordVault = KeychainVault()
     var authenticate: AppLock.Authenticate = {
         await AppLock.authenticate(reason: "Change your Hearth app lock setting")
@@ -55,7 +68,7 @@ struct SettingsContent: View {
         await AppLock.authenticate(reason: "Delete all Hearth data from this Mac")
     }
     @AppStorage(Self.deleteAllDataFlag) private var deleteAllDataEnabled = false
-    @AppStorage(AppLock.flag) private var appLockEnabled = false
+    @AppStorage(AppLock.flag) private var appLockEnabled = AppLock.defaultEnabled
     @AppStorage(AppLock.preference) private var lockOnLaunch = false
     @AppStorage("hearth.passwordStore.settings.enabled") private var passwordStoreEnabled = false
     @State private var showDeleteConfirmation = false
@@ -86,6 +99,12 @@ struct SettingsContent: View {
         .tint(WorkspacePalette.cobalt)
         .preferredColorScheme(.light)
         .buttonStyle(.bordered)
+        .onChange(of: navigation?.advancedRequested, initial: true) {
+            guard navigation?.consumeAdvanced() == true else { return }
+            showPasswords = false
+            showDeleteConfirmation = false
+            page = .advanced
+        }
         .onChange(of: passwordStoreEnabled) { _, _ in showPasswords = false }
         .onDisappear {
             page = .menu

@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from email.utils import parseaddr
 from typing import Any, Literal, Protocol
@@ -390,6 +391,11 @@ class FakeMailBackend:
         return MailListResult(tuple(hits), "granted")
 
 
+# The mailbox the Mac chat tool checked. Set by that tool and carried to the worker thread
+# by to_thread_with_context, so the backend reads the same account the tool approved.
+checked_mail_scope: ContextVar[dict[str, Any] | None] = ContextVar("checked_mail_scope", default=None)
+
+
 class OsascriptMailBackend:
     _TIMEOUT = 45.0
     _MAX_SEARCH_BYTES = 256 * 1024
@@ -398,7 +404,14 @@ class OsascriptMailBackend:
         if sys.platform != "darwin":
             return MailListResult((), "unavailable", "Mail read requires macOS.")
         scoped = connection_scopes.enabled()
-        choice = connection_scopes.selection("email")
+        checked = checked_mail_scope.get()
+        if checked is not None:
+            from hearth_nb.mail.flags import nb_mail_read_enabled
+
+            # Refuse before Mail launches if access is off or the selection is no longer the checked one.
+            if not (scoped and nb_mail_read_enabled()) or connection_scopes.selection("email") != checked:
+                return MailListResult((), "denied", connection_scopes.denied(connection_scopes.MAIL_MISSING))
+        choice = checked if checked is not None else connection_scopes.selection("email")
         path = choice.get("path") if isinstance(choice, dict) else None
         if not (isinstance(path, list) and path and all(isinstance(part, str) and part.strip() for part in path)
                 and isinstance(choice.get("account"), str) and choice["account"].strip()):

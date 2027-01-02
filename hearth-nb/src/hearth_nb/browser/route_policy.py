@@ -19,7 +19,10 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
 
-from hearth_nb.browser.egress_log import log_browser_request_host
+from hearth_nb.browser.egress_log import (
+    log_browser_page_fetch,
+    log_browser_request_host,
+)
 from hearth_nb.browser.evidence import LINK_PRIVATE
 from hearth_nb.browser.handoff import SIGN_IN_FRAME, is_sign_in_path, navigation_barrier
 from hearth_nb.browser.private_hosts import host_name_is_public, host_reach
@@ -261,6 +264,8 @@ async def dispatch_browser_route(
                 return await route.abort("blockedbyclient")
             log_browser_request_host(tool, host)
             async with asyncio.timeout_at(window.deadline if window is not None else None):
+                if main_frame:
+                    log_browser_page_fetch(host)
                 response = await route.fetch(**fetch_options)
             try:
                 if window is not None and (
