@@ -43,6 +43,7 @@ from hearth_nb.flags import flag_env_value
 logger = logging.getLogger(__name__)
 
 HEARTH_NB_CALENDAR_WRITE_ENABLED = "HEARTH_NB_CALENDAR_WRITE_ENABLED"
+_ACTIVITY_DESTINATION_FLAG = "HEARTH_NB_CALENDAR_CREATE_ACTIVITY_DESTINATION_ENABLED"
 _CALENDAR_APPROVAL_TTL_SECONDS = 300
 
 _MSG_DENIED = (
@@ -89,6 +90,7 @@ class CalendarWriteOutcome:
     ok: bool
     message: str
     event_id: str | None = None
+    calendar_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -843,6 +845,7 @@ class FakeCalendarWriteBackend:
             True,
             f"Created calendar event {title!r} ({eid}).",
             event_id="" if self.empty_event_id else eid,
+            calendar_title=target if flag_env_value(_ACTIVITY_DESTINATION_FLAG) else None,
         )
 
     def update_event(self, event_id: str, request: CalendarWriteRequest) -> CalendarWriteOutcome:
@@ -1037,7 +1040,14 @@ class EventKitCalendarWriteBackend:
                 msg = f"Created calendar event {display_title!r} ({eid})."
             else:
                 msg = "Calendar saved the event but I couldn't read its id."
-            return CalendarWriteOutcome(True, msg, event_id=eid or None)
+            calendar_title = None
+            if eid and flag_env_value(_ACTIVITY_DESTINATION_FLAG):
+                try:
+                    calendar_title = str(cal.title() or "").strip() or None
+                except Exception:
+                    # An unreadable title must not turn a successful save into a failed write.
+                    logger.warning("Could not read the saved calendar title for Activity")
+            return CalendarWriteOutcome(True, msg, event_id=eid or None, calendar_title=calendar_title)
         except Exception:
             logger.exception("EventKit write failed")
             return CalendarWriteOutcome(False, "I couldn't save that event to Calendar just now.")
@@ -1177,8 +1187,14 @@ def execute_create_event(
             )
         from hearth_nb.calendar_undo import record_write
 
-        record_write(chat_id, "calendar_create", event_id=outcome.event_id,
-                     title=request.title or "Event", approval_id=aid)
+        record_write(
+            chat_id,
+            "calendar_create",
+            event_id=outcome.event_id,
+            title=request.title or "Event",
+            approval_id=aid,
+            destination=outcome.calendar_title,
+        )
     elif aid:
         abandon_calendar_write(aid)
     return outcome.message

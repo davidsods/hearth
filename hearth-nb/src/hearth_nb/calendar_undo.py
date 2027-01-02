@@ -56,6 +56,7 @@ def record_write(
     before: dict | None = None,
     old_event_id: str = "",
     approval_id: str = "",
+    destination: str | None = None,
 ) -> None:
     if not chat_id or not undo_enabled():
         return
@@ -63,13 +64,16 @@ def record_write(
     inverse: dict | None = None
     if after is not None and (action == "calendar_create" or before is not None):
         inverse = {"event_id": event_id, "after": after, "before": before}
+    forward = {"title": title}
+    if destination:
+        forward["destination"] = destination
     try:
         if old_event_id:
             _rekey_journal(chat_id, old_event_id, event_id)
         journal_store().record(
             chat_id=chat_id,
             action_type=action,
-            forward={"title": title},
+            forward=forward,
             inverse=inverse,
             action_id=f"{action}:{approval_id}" if approval_id else None,
         )
