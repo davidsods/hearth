@@ -254,10 +254,10 @@ def install_nb_mock_replay() -> None:
             if metadata.get("mcp_stdio_egress_eval_fixture"):
                 fixture = Path(__file__).resolve().parents[4] / "hearth-nb/tests/test_nb_mcp_stdio_egress.py"
                 with TemporaryDirectory(dir=self.config.work_dir) as directory:
-                    # Four serial driver runs on macOS (90s each), plus permit startup and cleanup.
+                    # Keep five serial repeats under the feature-ticket check's 600s deadline.
                     completed = subprocess.run(
                         [sys.executable, str(fixture), "exercise", directory, prompt],
-                        stdout=subprocess.PIPE, text=True, check=True, timeout=420,
+                        stdout=subprocess.PIPE, text=True, check=True, timeout=115,
                     )
                     return HearthEvalOutput(reply=completed.stdout.strip())
             if fixture := metadata.get("mcp_read_only_eval_fixture"):

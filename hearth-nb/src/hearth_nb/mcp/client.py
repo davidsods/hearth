@@ -24,7 +24,6 @@ from hearth_nb.approvals import ApprovalGate
 from hearth_nb.egress_policy import tool_call_id_context
 from hearth_nb.mcp.config import HearthMcpConfig, HearthMcpServerConfig, load_mcp_config
 from hearth_nb.os_egress import confined_mcp_stdio_command
-from hearth_nb.tools.registry import wrap_tool
 from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 
 _DEFAULT_MAC_PATHS = (
@@ -169,7 +168,7 @@ class McpToolSession(AbstractAsyncContextManager["McpToolSession"]):
         self._connections.pop(name, None)
 
     def wrap_for_gate(self, gate: ApprovalGate, chat_id: str) -> ToolRegistry:
-        from hearth_nb.tools.registry import assert_registry_wrapped
+        from hearth_nb.tools.registry import assert_registry_wrapped, wrap_tool
 
         out = ToolRegistry()
         for name in self.registry.tool_names:

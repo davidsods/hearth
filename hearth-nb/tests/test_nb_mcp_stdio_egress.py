@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import json
 import os
 import select
@@ -34,7 +35,14 @@ async def _check_connection(config: Path, prompt: str, marker: Path, expect_read
     require_os_egress_sandbox_when_enforced()
     if os.environ.get("HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE"):
         os.fstat(int(os.environ["HEARTH_NB_EGRESS_PERMIT_FD"]))
-    async with await connect_allowlisted_mcp_tools(load_mcp_config(config)) as session:
+    parsed = load_mcp_config(config)
+    if expect_read:
+        # This driver starts with a clean environment. Check the default before enabling MCP.
+        async with await connect_allowlisted_mcp_tools(parsed) as session:
+            assert not marker.exists(), "The configured server started with MCP disabled"
+            assert not session.inventory and not session.registry.tool_names
+        os.environ["HEARTH_MCP_ENABLED"] = "1"
+    async with await connect_allowlisted_mcp_tools(parsed) as session:
         if not expect_read:
             assert not marker.exists(), "The configured server started without confinement"
             assert not session.inventory and not session.registry.tool_names
@@ -64,11 +72,10 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
     ]
 
     def run(argv: list[str], mode: str, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        # The client and the server load the MCP SDK in separate interpreters.
-        # Allow for both startups and the SDK request deadline.
         try:
             completed = subprocess.run(
-                [*argv, mode], env=environment, capture_output=True, text=True, timeout=90,
+                [*argv, mode], env=environment, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=40 if mode == "read" else 25,
             )
         except subprocess.TimeoutExpired as exc:
             stderr = (exc.stderr or b"").decode(errors="replace")
@@ -94,12 +101,11 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
                 "HTTPS_PROXY": f"http://127.0.0.1:{ports[1]}",
             },
             "allowed_tools": ["echo"],
-            "timeout_seconds": 60,
+            "timeout_seconds": 15,
         }]}), encoding="utf-8")
 
-        run(command, "disabled", env)
+        run(command, "read", env)
         enabled = {**env, "HEARTH_MCP_ENABLED": "1"}
-        run(command, "read", enabled)
         try:
             os.kill(int(marker.read_text()), 0)
         except ProcessLookupError:
@@ -126,7 +132,7 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 ) as permits:
                     try:
-                        assert select.select([permits.stdout], [], [], 30)[0], "Permit server did not start"
+                        assert select.select([permits.stdout], [], [], 15)[0], "Permit server did not start"
                         assert permits.stdout.readline() == b"ready\n"
                         token_path = Path(permit_dir) / "egress-permit-handoff.token"
                         launched["HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN"] = token_path.read_text()
@@ -168,4 +174,8 @@ if __name__ == "__main__":
         print(run_mcp_stdio_egress_fixture(Path(sys.argv[2]), sys.argv[3]))
     else:
         config_path, message, marker_path, mode = sys.argv[1:]
-        asyncio.run(_check_connection(Path(config_path), message, Path(marker_path), mode == "read"))
+        faulthandler.dump_traceback_later(30 if mode == "read" else 20)
+        try:
+            asyncio.run(_check_connection(Path(config_path), message, Path(marker_path), mode == "read"))
+        finally:
+            faulthandler.cancel_dump_traceback_later()
