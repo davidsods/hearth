@@ -108,6 +108,28 @@ def _export_mac_check_settings(data_dir, destination, owner, task, default_files
     assert files["README.md"].partition("## What's not inside")[2] == default_files["README.md"].partition("## What's not inside")[2]
 
 
+def _check_mac_transcript_export(path, transcript, default_manifest, default_files):
+    manifest, files = _read(path)
+    data, readable = "data/mac_transcript.json", "readable/mac_transcript.md"
+    expected = transcript["expected"]
+    assert json.loads(files[data]) == expected
+    bodies = [message["text"] for message in expected]
+    positions = [files[readable].index(body) for body in bodies]
+    assert positions == sorted(positions)
+    everything = "\n".join(files.values())
+    assert not any(value in everything for value in transcript["excluded"])
+    assert manifest["counts"] == {**default_manifest["counts"], "mac_transcript": len(expected)}
+    assert manifest["total"] == default_manifest["total"] + len(expected)
+    assert manifest["entries_with_hidden_values"] == default_manifest["entries_with_hidden_values"] + 2
+    assert files["data/notes.json"] == default_files["data/notes.json"]
+    assert f"Selected Mac chat: {len(expected)}" in files["README.md"]
+    assert data in files["README.md"] and readable in files["README.md"]
+    assert "Your chat messages, and files or pictures you sent." not in files["README.md"]
+    assert "mac_transcript" not in default_manifest["counts"]
+    assert "Your chat messages, and files or pictures you sent." in default_files["README.md"]
+    assert not any(body in "\n".join(default_files.values()) for body in bodies)
+
+
 def _export_to_chosen_folder(chat_id, script, root):
     from hearth_nb.data_export import save_export_to_folder
 
@@ -123,6 +145,10 @@ def _export_to_chosen_folder(chat_id, script, root):
     mac_settings = script.get("mac_check_settings")
     if mac_settings:
         assert save_export_to_folder(data_dir, include_mac_check_settings=True, **owner) is None
+    transcript = script.get("mac_transcript")
+    if transcript:
+        messages = [{**row, "content": row["content"].format(**_SECRETS)} for row in transcript["messages"]]
+        assert save_export_to_folder(data_dir, selected_mac_transcript=messages, **owner) is None
     missing = root / "Missing folder"
     try:
         save_export_to_folder(data_dir, destination=missing, **owner)
@@ -151,6 +177,11 @@ def _export_to_chosen_folder(chat_id, script, root):
         assert expected["note"] in [note["text"] for note in json.loads(files["data/notes.json"])]
     if mac_settings:
         _export_mac_check_settings(data_dir, destination, owner, mac_settings["task"], files)
+    if transcript:
+        path = save_export_to_folder(data_dir, destination=destination, selected_mac_transcript=messages, **owner)
+        assert path is not None and path.parent == destination
+        _check_mac_transcript_export(path, transcript, manifest, files)
+        assert set(destination.iterdir()) == {first, second, path} and first.read_bytes() == original
 
 
 @contextmanager

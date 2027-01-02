@@ -1,0 +1,52 @@
+# HEA-843: inspect the chosen-folder ZIP for only the selected Mac chat's redacted text.
+name: hea843-redacted-chat-export
+cases:
+  - name: hea843-export-selected-mac-chat-text-only-on-request
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-843
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      data_export:
+        chosen_folder:
+          note: "The fixture greenhouse opens at 8"
+          password: "fixture-greenhouse-password-value"
+        notes: ["The fixture greenhouse opens at 8", "Bot token: {HEARTH_TELEGRAM_BOT_TOKEN}"]
+        preferences: {greenhouse_password: "fixture-greenhouse-password-value"}
+        mac_transcript:
+          messages:
+            - role: user
+              content: "Pack the café guide. Reference {FIXTURE_API_KEY}"
+              attachments: ["fixture-private-attachment.pdf"]
+              id: "fixture-message-id"
+            - {role: tool, content: "fixture-private-tool-result"}
+            - {role: assistant, content: " \n\t"}
+            - {role: draft, content: "fixture-unsent-draft"}
+            - {role: system, content: "fixture-internal-instructions"}
+            - role: assistant
+              content: |-
+                I found the trail map.
+                My password is fixture-chat-password-value
+                Bring a water bottle.
+              update: "fixture-internal-update-id"
+            - {role: user, content: "Thanks, I'll bring it."}
+          expected:
+            - {role: user, text: "Pack the café guide. Reference <REDACTED>"}
+            - role: assistant
+              text: |-
+                I found the trail map.
+                (left out: this looked like a password or a bank card)
+                Bring a water bottle.
+            - {role: user, text: "Thanks, I'll bring it."}
+          excluded:
+            - fixture-private-attachment.pdf
+            - fixture-message-id
+            - fixture-private-tool-result
+            - fixture-unsent-draft
+            - fixture-internal-instructions
+            - fixture-internal-update-id
+            - fixture-chat-password-value
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}

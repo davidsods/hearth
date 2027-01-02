@@ -18,6 +18,7 @@ import re
 import sqlite3
 import stat
 import zipfile
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -93,6 +94,7 @@ SECTIONS = (
             "chat=:chat AND json_extract(body, '$.state')='confirmed'"),
 )
 _MAC_CHECK_SECTIONS = frozenset({"mac_checks", "mac_weekday_reminders"})
+_MAC_TRANSCRIPT = Section("mac_transcript", "Selected Mac chat", "", ("role", "text"), label="role")
 
 # A column that is worked out rather than stored under that name.
 _WORKED_OUT = {
@@ -196,7 +198,7 @@ def _time(value: Any) -> Any:
     return datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=0).isoformat()
 
 
-def _record(section: Section, row: sqlite3.Row, secrets: tuple[str, ...]) -> tuple[dict[str, Any], bool]:
+def _record(section: Section, row: sqlite3.Row | Mapping[str, Any], secrets: tuple[str, ...]) -> tuple[dict[str, Any], bool]:
     """One entry, and whether something in it was hidden."""
     record: dict[str, Any] = {}
     hidden = False
@@ -303,6 +305,10 @@ def _markdown(section: Section, records: list[dict[str, Any]]) -> str:
 
 def _readme(counts: dict[str, int], masked: int, made: str) -> str:
     rows = [f"- {section.title}: {counts[section.key]} (`readable/{section.key}.md`)" for section in SECTIONS if counts.get(section.key)]
+    chat_exclusions = "- Your chat messages, and files or pictures you sent."
+    if count := counts.get(_MAC_TRANSCRIPT.key):
+        rows.append(f"- {_MAC_TRANSCRIPT.title}: {count} (`readable/mac_transcript.md`, `data/mac_transcript.json`)")
+        chat_exclusions = "- Other chat messages, attachments, drafts, tool records and internal chat details."
     mac_checks = (
         "- Pending Mac check proposals, calendar identifiers, delivered check updates and run logs."
         if _MAC_CHECK_SECTIONS & counts.keys()
@@ -314,7 +320,7 @@ def _readme(counts: dict[str, int], masked: int, made: str) -> str:
         "- `manifest.json` lists what is here, with counts.", "", "## What's inside", "", *rows, "",
         "## What's not inside", "",
         "- Passwords, keys, tokens and card numbers." + (f" {masked} {'entry had' if masked == 1 else 'entries had'} something hidden for this reason." if masked else ""),
-        "- Your chat messages, and files or pictures you sent.",
+        chat_exclusions,
         "- Lists, reminders and other things that belong to a different Hearth chat.",
         "- Mail, calendar and contacts. Those stay in their own apps.",
         mac_checks,
@@ -328,7 +334,7 @@ def build(found: dict[str, list[dict[str, Any]]], masked: int, now: datetime) ->
     made = now.replace(microsecond=0).isoformat()
     counts = {key: len(records) for key, records in found.items()}
     files = {"README.md": _readme(counts, masked, made)}
-    for section in SECTIONS:
+    for section in (*SECTIONS, _MAC_TRANSCRIPT):
         if records := found.get(section.key):
             files[f"data/{section.key}.json"] = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
             files[f"readable/{section.key}.md"] = _markdown(section, records)
@@ -369,8 +375,13 @@ def _check(data: bytes, counts: dict[str, int]) -> None:
 def save_export_to_folder(
     data_dir: Path, *, chat_id: str, user_id: str, library: str, destination: Path | None = None,
     include_mac_check_settings: bool = False,
+    selected_mac_transcript: Sequence[Mapping[str, object]] | None = None,
 ) -> Path | None:
-    """Save a private export in an existing chosen folder, or return None on cancellation."""
+    """Save a private export in an existing chosen folder, or return None on cancellation.
+
+    To opt in to chat text, pass the saved messages from the single Mac chat the user
+    selected, in transcript order, as rows with `role` and `content` fields.
+    """
     if destination is None:
         return None
     if not stat.S_ISDIR(destination.stat().st_mode):
@@ -379,6 +390,15 @@ def save_export_to_folder(
     found, masked = collect(
         data_dir, chat_id=chat_id, user_id=user_id, library=library, include_mac_check_settings=include_mac_check_settings,
     )
+    if selected_mac_transcript is not None:
+        secrets = _secret_values()
+        messages = found[_MAC_TRANSCRIPT.key] = []
+        for row in selected_mac_transcript:
+            role, text = row.get("role"), row.get("content")
+            if role in ("user", "assistant") and isinstance(text, str) and text.strip():
+                record, hidden = _record(_MAC_TRANSCRIPT, {"role": role, "text": text}, secrets)
+                messages.append(record)
+                masked += hidden
     now = datetime.now().astimezone()
     return _write_new(destination, f"hearth-export-{now:%Y-%m-%d}.zip", build(found, masked, now))
 
