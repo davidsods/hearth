@@ -405,3 +405,77 @@ async def _run_voice_fixture(channel, settings, update, fixture, sent, prior_mes
                     assert await service._cron.run_job(jobs[0].id, force=True)
                 return "\n\n".join(sent)
     return sent[-1] if sent else ""
+
+
+async def run_word_save_scenario(settings, prompt, fixture, *, preview_id, recorded_draft=None) -> str:
+    """Drive a preview and its reply through the same Telegram inbound path as chat."""
+    import json
+    from contextlib import nullcontext
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from docx import Document
+
+    from hearth_nb.channels.telegram import accept_telegram_update, deliver_turn
+    from hearth_nb.documents.draft_turn import WORD_SAVE_FLAG
+
+    async with _eval_home_lock():
+        with TemporaryDirectory(prefix="hearth-word-eval-") as directory, patch.dict(
+            os.environ, {
+                "HOME": directory, WORD_SAVE_FLAG: "1", "HEARTH_NB_TELEGRAM_PAIRING": "0",
+                "HEARTH_NB_CREATE_DOCUMENT_ENABLED": "0",
+                "HEARTH_WEB_RESEARCH_ENABLED": "0", "HEARTH_NB_RESEARCH_ENABLED": "0",
+            },
+        ):
+            folder = Path(directory).resolve() / "Documents"
+            folder.mkdir()
+            existing = folder / fixture["existing"]
+            existing.write_bytes(b"existing synthetic file")
+            destination = folder / fixture["destination"]
+            chat = SimpleNamespace(id=_EVAL_TG_CHAT_ID, type="private")
+            user = SimpleNamespace(id=chat.id, is_bot=False, username=None, first_name="Eval")
+
+            async with _capturing_channel(
+                replace(settings, data_dir=folder.parent / "data"), outbound_message_id=preview_id,
+            ) as (channel, tg_settings, sent):
+                async def inbound(text, message_id, reply_to=None):
+                    message = SimpleNamespace(
+                        text=text, message_id=message_id, chat_id=chat.id, chat=chat,
+                        from_user=user, reply_to_message=reply_to,
+                    )
+                    update = SimpleNamespace(
+                        message=message, effective_message=message, effective_chat=chat, effective_user=user,
+                    )
+                    await accept_telegram_update(channel, update)
+                    await deliver_turn(channel, tg_settings, _EVAL_TG_TOKEN, channel.bus.inbound.get_nowait())
+
+                transport = patch("http.client.HTTPConnection") if recorded_draft is not None else nullcontext()
+                with transport as connection:
+                    if connection is not None:
+                        payload = json.dumps({"message": {"content": recorded_draft}}).encode()
+                        connection.return_value.getresponse.return_value = SimpleNamespace(
+                            status=200, read=lambda _: payload,
+                        )
+                    await inbound(prompt, 1)
+                assert sent, "Telegram did not deliver a Word preview"
+                preview = sent[-1]
+                assert f"Word document: {fixture['title']}" in preview, preview
+                assert f"Save to {destination}" in preview, preview
+                for heading in fixture["headings"]:
+                    assert f"• {heading}" in preview, preview
+                assert list(folder.iterdir()) == [existing], "A file appeared before confirmation"
+
+                await inbound("Yes", preview_id + 1, SimpleNamespace(chat_id=chat.id, message_id=preview_id, text=preview))
+                assert sent[-1] == f"Saved the Word document to {destination}."
+                assert set(folder.iterdir()) == {existing, destination}
+                assert existing.read_bytes() == b"existing synthetic file"
+                saved = Document(destination)
+                assert saved.core_properties.title == fixture["title"]
+                assert [(p.style.name, p.text) for p in saved.paragraphs if p.style.name == "Title"] == [
+                    ("Title", fixture["title"]),
+                ]
+                assert [p.text for p in saved.paragraphs if p.style.name.startswith("Heading")] == fixture["headings"]
+                assert [p.text for p in saved.paragraphs if p.style.name == "List Bullet"] == fixture["bullets"]
+                (table,) = saved.tables
+                assert [[cell.text for cell in row.cells] for row in table.rows] == fixture["table"]
+    return "Telegram confirmed the exact Word path and saved the formatted document beside the existing file."

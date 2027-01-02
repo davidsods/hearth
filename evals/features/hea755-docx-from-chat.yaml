@@ -1,0 +1,31 @@
+name: hea755-docx-from-chat
+cases:
+  - name: hea755-confirmed-word-save
+    inputs:
+      prompt: >-
+        Create a Word document titled Cedar Workshop. Add a section heading named Setup
+        with two bullet points, Paper lanterns and Reusable clips. Add a second section heading
+        named Assignments with a Markdown pipe table with columns Task and Lead and two rows:
+        Arrange tables / Mina and Count supplies / Jules.
+    metadata:
+      source: HEA-755
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      telegram_eval_messages: {"Yes": {reply_to_message_id: 100}}
+      mock_reply: >-
+        {"action":"create","document":{"title":"Cedar Workshop","format":"docx","content_markdown":"# Setup<br><br>- Paper lanterns<br>- Reusable clips<br><br>## Assignments<br><br>| Task | Lead |<br>| --- | --- |<br>| Arrange tables | Mina |<br>| Count supplies | Jules |"}}
+      telegram_word_save_eval:
+        existing: Cedar-Workshop.docx
+        destination: Cedar-Workshop-2.docx
+        title: Cedar Workshop
+        headings: [Setup, Assignments]
+        bullets: [Paper lanterns, Reusable clips]
+        table:
+          - [Task, Lead]
+          - [Arrange tables, Mina]
+          - [Count supplies, Jules]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Telegram confirmed the exact Word path and saved the formatted document beside the existing file.]
