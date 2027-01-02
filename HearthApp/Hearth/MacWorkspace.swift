@@ -38,6 +38,16 @@ struct MacWorkspace: View {
     @State private var starterPreview: (chat: URL, response: DaemonManager.MacCheckReply)?
     @State private var activatingStarter = false
     @State private var starterError: String?
+    @State private var ideaScopeRevision = UUID()
+    @State private var dayOneIdeas: (request: DayOneRequest, ideas: [DaemonManager.MacDayOneIdea])?
+    private let ideasDaemon: DaemonManager
+
+    private struct DayOneRequest: Equatable {
+        let chat: URL
+        let calendar: ConnectionScopes.Calendar?
+        let email: ConnectionScopes.Mailbox?
+        let revision: UUID
+    }
 
     private enum Destination: Hashable { case chat(URL), connections, activity, privacyHistory, debug }
 
@@ -105,6 +115,7 @@ struct MacWorkspace: View {
          requestPersonalPermission: @escaping PersonalPermission = FirstLaunchMac.requestPersonalConnection,
          connectionStatus: @escaping FirstLaunchFlow.Permission = FirstLaunchMac.permission) {
         _store = State(initialValue: store)
+        ideasDaemon = DaemonManager(paths: HearthPaths(support: store.support))
         self.navigation = navigation
         self.authenticate = authenticate
         self.screenLockCenter = screenLockCenter
@@ -162,11 +173,18 @@ struct MacWorkspace: View {
         }
         .onChange(of: destination) { _, next in
             failedCopy = nil
+            dayOneIdeas = nil
             if let passage, next != .chat(passage.id.chat) { self.passage = nil }
             if case let .chat(id) = next, store.archivedChats.contains(where: { $0.id == id }) {
                 showArchived = true
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: ConnectionScopes.ideaSourcesChanged)) { change in
+            guard change.object as? URL == store.support else { return }
+            ideaScopeRevision = UUID()
+            dayOneIdeas = nil
+        }
+        .onDisappear { dayOneIdeas = nil }
         .onChange(of: privacyHistoryEnabled) { _, enabled in
             if !enabled, destination == .privacyHistory {
                 destination = store.activeChats.last.map { .chat($0.id) }
@@ -803,7 +821,8 @@ struct MacWorkspace: View {
     }
 
     private func conversation(_ chat: WorkspaceChats.Chat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let request = dayOneRequest(in: chat.id)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(Self.displayTitle(chat)).font(.title2.weight(.semibold))
                     .lineLimit(WorkspaceChats.readableTitlesEnabled ? nil : 1)
@@ -855,6 +874,9 @@ struct MacWorkspace: View {
                             Text("Try asking “Why do leaves change color in autumn?”")
                                 .font(.callout)
                                 .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let request, let dayOneIdeas, dayOneIdeas.request == request, !dayOneIdeas.ideas.isEmpty {
+                            dayOneSuggestions(dayOneIdeas.ideas, for: request, draftIsEmpty: chat.draft.isEmpty)
                         }
                         ForEach(Array(chat.messages.enumerated()), id: \.offset) { offset, message in
                             ForEach(chat.stoppedReplies[offset, default: []]) { reply in
@@ -1109,6 +1131,12 @@ struct MacWorkspace: View {
         .frame(maxWidth: 680)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
+        .task(id: request) {
+            guard let request, !Task.isCancelled, dayOneRequest(in: request.chat) == request,
+                  let ideas = try? await ideasDaemon.macDayOneIdeas(),
+                  !Task.isCancelled, dayOneRequest(in: request.chat) == request else { return }
+            dayOneIdeas = (request, ideas)
+        }
     }
 
     private func choosePDF(in id: URL) {
@@ -1134,6 +1162,34 @@ struct MacWorkspace: View {
     private func canFillDraft(in id: URL) -> Bool {
         guard destination == .chat(id), let current = store.chats.first(where: { $0.id == id }) else { return false }
         return current.readable && !current.sending && current.draft.isEmpty
+    }
+
+    private func dayOneRequest(in id: URL) -> DayOneRequest? {
+        guard !locked, destination == .chat(id),
+              let chat = store.chats.first(where: { $0.id == id }), chat.readable, !chat.archived,
+              chat.messages.isEmpty, chat.pendingMessage == nil, !chat.sending,
+              ideasDaemon.macDayOneIdeasEnabled else { return nil }
+        let scopes = ConnectionScopes.load(in: store.support)
+        guard scopes.calendar != nil || scopes.email != nil else { return nil }
+        return DayOneRequest(chat: id, calendar: scopes.calendar, email: scopes.email, revision: ideaScopeRevision)
+    }
+
+    private func dayOneSuggestions(
+        _ ideas: [DaemonManager.MacDayOneIdea], for request: DayOneRequest, draftIsEmpty: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Ideas from your connections").font(.callout)
+            ForEach(Array(ideas.enumerated()), id: \.offset) { _, idea in
+                Button {
+                    guard dayOneRequest(in: request.chat) == request, canFillDraft(in: request.chat) else { return }
+                    store.setDraft(idea.draft, in: request.chat)
+                } label: {
+                    Text(verbatim: idea.text)
+                }
+                .disabled(!draftIsEmpty)
+                .help("Use this suggestion when the message field is empty.")
+            }
+        }
     }
 
     private func checkCard(_ check: MacChecks.Check, in chat: WorkspaceChats.Chat) -> some View {
@@ -2285,6 +2341,7 @@ private struct WorkspaceConnections: View {
     }
 }
 struct ConnectionScopes: Codable {
+    static let ideaSourcesChanged = Notification.Name("HearthConnectionIdeaSourcesChanged")
     struct Calendar: Codable, Hashable { let id: String; let label: String }
     struct Mailbox: Codable, Hashable {
         let account, label: String
@@ -2375,8 +2432,12 @@ struct ConnectionScopes: Codable {
     }
     func save(in support: URL) throws {
         let url = Self.file(in: support)
+        let previous = Self.load(in: support)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
+        if previous.calendar != calendar || previous.email != email {
+            NotificationCenter.default.post(name: Self.ideaSourcesChanged, object: support)
+        }
     }
     static func message(selected: Bool, present: Bool, permission: FirstLaunchOutcome) -> String {
         if permission == .denied { return "Access denied" }
