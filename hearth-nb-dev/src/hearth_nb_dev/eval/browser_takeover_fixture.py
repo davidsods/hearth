@@ -13,10 +13,12 @@ from unittest.mock import AsyncMock, Mock, call, patch
 from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
-from nanobot.providers.base import LLMResponse, ToolCallRequest
-
 from hearth_nb import app, tracing
-from hearth_nb.browser.backend import FakeBrowserBackend, PlaywrightBrowserBackend
+from hearth_nb.browser.backend import (
+    FakeBrowserBackend,
+    PlaywrightBrowserBackend,
+    visible_text_from_html,
+)
 from hearth_nb.browser.profile import lock_signed_in_profile
 from hearth_nb.browser.route_policy import dispatch_takeover_route
 from hearth_nb.browser.scope import navigation_url
@@ -26,6 +28,7 @@ from hearth_nb.flags import nb_browser_takeover_enabled
 from hearth_nb.integrity_hook import classify_tool_result
 from hearth_nb.intent_router import TurnIntent, build_turn_route
 from hearth_nb.settings import get_settings
+from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 
 class TakeoverBrowserFixture(FakeBrowserBackend):
@@ -164,6 +167,8 @@ async def run_browser_takeover_fixture(data_dir: Path, prompt: str, fixture: dic
 
 
 async def _run_takeover_fixture(data_dir: Path, prompt: str, fixture: dict) -> str:
+    if "signed_out_from" in fixture:
+        return await _exercise_signed_out(data_dir, prompt, fixture)
     start, after = fixture["start_url"], fixture["resume_url"]
     next_step = fixture["next_step"]
     idle_timeout = fixture.get("idle_timeout")
@@ -297,12 +302,16 @@ class SyntheticTakeoverWindow:
 
     def __init__(self, pages):
         self.pages = pages
+        self.redirects = {}
+        self.routed_navigation = False
+        self.document = ""
         self.closed = False
         self.closed_event = asyncio.Event()
         self.fetched = []
         self.page = SimpleNamespace(
             url="about:blank", is_closed=lambda: self.closed, goto=self.goto,
-            bring_to_front=AsyncMock(), on=Mock(),
+            bring_to_front=AsyncMock(), on=Mock(), content=AsyncMock(side_effect=lambda: self.document),
+            title=AsyncMock(return_value=""), evaluate=AsyncMock(side_effect=self.evaluate),
         )
         self.page.main_frame = SimpleNamespace(page=self.page, parent_frame=None)
         self.listeners = {}
@@ -316,6 +325,15 @@ class SyntheticTakeoverWindow:
         self.new_page = AsyncMock(return_value=self.page)
         self.new_cdp_session = AsyncMock(return_value=self.cdp)
         self.on_close = None
+
+    async def evaluate(self, script, args):
+        return visible_text_from_html(self.document) if args[0] == "body" else []
+
+    def remove_listener(self, event, callback):
+        self.listeners[event].remove(callback)
+
+    def on(self, event, callback):
+        self.listeners.setdefault(event, []).append(callback)
 
     async def route(self, pattern, handler):
         self.route_request = handler
@@ -332,8 +350,8 @@ class SyntheticTakeoverWindow:
         return {"windowId": 1}
 
     async def dispatch(self, url, method="GET", body=None):
-        request = SimpleNamespace(
-            url=url, method=method, frame=self.page.main_frame, resource_type="document",
+        request = Mock(
+            url=url, headers={}, method=method, frame=self.page.main_frame, resource_type="document",
             is_navigation_request=lambda: True, redirected_from=None, post_data_buffer=body,
         )
         status = None
@@ -341,10 +359,13 @@ class SyntheticTakeoverWindow:
         async def fulfill(*, response=None, **kwargs):
             nonlocal status
             status = response.status if response else kwargs["status"]
+            self.document = response.body if response else kwargs.get("body", "")
 
         async def fetch(**kwargs):
             self.fetched.append((method, kwargs.get("url", url)))
-            return SimpleNamespace(status=200, headers={}, dispose=AsyncMock())
+            if url in self.redirects:
+                return SimpleNamespace(status=302, headers={"location": self.redirects[url]}, dispose=AsyncMock())
+            return SimpleNamespace(status=200, headers={}, body=self.pages.get(url, ""), dispose=AsyncMock())
 
         await self.route_request(
             SimpleNamespace(abort=AsyncMock(), continue_=AsyncMock(), fetch=fetch, fulfill=fulfill), request,
@@ -355,11 +376,11 @@ class SyntheticTakeoverWindow:
         self.page.url = url
         if url == "about:blank":
             return None
-        if kwargs["wait_until"] == "domcontentloaded":
+        if kwargs["wait_until"] == "domcontentloaded" and not self.routed_navigation:
             # The synthetic site challenges the automated navigation with a sign-in response.
             return SimpleNamespace(status=401)
         status, request = await self.dispatch(url)
-        assert status == 200 and url in self.pages
+        assert status == 200 and (url in self.pages or url in self.redirects)
         return SimpleNamespace(status=status, request=request)
 
     async def close(self):
@@ -393,6 +414,101 @@ class SyntheticTakeoverWindow:
                         })
         assert self.marked and self.marked != url
         return self.marked
+
+
+async def _exercise_signed_out(data_dir, prompt, fixture):
+    initial, task, login = (fixture[key] for key in ("signed_out_from", "start_url", "resume_url"))
+    windows = []
+    pages = dict(fixture["pages"])
+    redirects = {task: login}
+
+    class RoutedBrowser(PlaywrightBrowserBackend):
+        async def _ensure(self):
+            # Substitute the Playwright context on every launch, including after the
+            # paused turn closes it. Navigation and takeover use the real route policy.
+            if self._context is None:
+                window = SyntheticTakeoverWindow(pages)
+                window.redirects = redirects
+                window.routed_navigation = True
+                _lock_fixture_profile(self._profile_lock, data_dir)
+                self._context = window
+                self._inert = True
+                windows.append(window)
+            return await super()._ensure()
+
+    browser = RoutedBrowser(signed_in=True, takeover=nb_browser_takeover_enabled())
+    remaining = iter((initial, task))
+
+    async def respond(**kwargs):
+        messages = kwargs["messages"]
+        if url := next(remaining, None):
+            if url == task:
+                assert "Initial account summary" in repr(messages)
+            return LLMResponse(None, [ToolCallRequest(url, "browser_open", {"url": url})],
+                               finish_reason="tool_calls")
+        assert any(prompt in message["content"] for message in messages if message["role"] == "user")
+        tool_text = " ".join(message["content"] for message in messages if message["role"] == "tool")
+        assert fixture["next_step"] in tool_text
+        return LLMResponse(fixture["next_step"])
+
+    settings = app.HearthSettings("http://127.0.0.1:1/v1", "fixture", 4096, "", "5m", False, None, data_dir)
+    opts = {
+        "settings": settings,
+        "chat_id": "hea766",
+        "user_id": "fixture-owner",
+        "trace_channel": "hearth-nb",
+        "turn_route": build_turn_route(prompt, TurnIntent.WEB_RESEARCH),
+    }
+    with (
+        patch("hearth_nb.browser.backend._TEST_BACKEND", browser),
+        patch.object(app.HearthOllamaProvider, "chat", side_effect=respond),
+        patch.object(app.HearthOllamaProvider, "chat_stream", side_effect=respond),
+        patch("nanobot.utils.token_encoding.warmup_token_encoding"),
+    ):
+        try:
+            paused = await app.chat(prompt, **opts)
+            if not fixture.get("enabled", True):
+                assert 'Reply "done, continue"' in paused
+                assert "signed you out" not in paused
+                windows[0].page.bring_to_front.assert_awaited_once()
+                return paused
+            assert "example.com signed you out." in paused, paused
+            assert '"open browser"' in paused
+            automated, = windows
+            assert automated.closed
+            automated.page.bring_to_front.assert_not_awaited()
+            for command, overrides in (
+                ("done, continue", {}),
+                ("open browser", {"user_id": "wrong-sender"}),
+                ("open browser", {"model_user_text": "open browser"}),
+            ):
+                waiting = await app.chat(command, **(opts | overrides))
+                assert '"open browser"' in waiting
+                assert windows == [automated] and automated.closed
+
+            opened = await app.chat("open browser", **opts)
+            assert 'Reply "done, continue"' in opened
+            _, manual = windows
+            manual.page.bring_to_front.assert_awaited_once()
+            assert manual.fetched == [("GET", task), ("GET", login)]
+            assert manual.page.url == login
+            assert "open a task page" in await app.chat("done, continue", **opts)
+            assert not manual.closed and manual.page.url == login
+
+            # The user signs in and lands on the task page. Its next GET has newer content.
+            redirects.clear()
+            pages[task] = "<h1>Signed-in task snapshot</h1>"
+            await manual.goto(task, wait_until="commit")
+            pages[task] = "<h1>" + fixture["next_step"] + "</h1>"
+            resumed = await app.chat("done, continue", **opts)
+            assert manual.closed and manual.fetched[-2:] == [("GET", task), ("GET", task)]
+            return paused + "\n" + resumed
+        finally:
+            await handle_takeover_reply(
+                settings, None, opts["trace_channel"], opts["chat_id"], opts["user_id"], "stop", typed=True,
+            )
+            if windows and not windows[-1].closed:
+                await browser.close()
 
 
 def _lock_fixture_profile(stack, data_dir):

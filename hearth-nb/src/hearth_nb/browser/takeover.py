@@ -3,21 +3,31 @@
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.registry import ToolRegistry
 
-from hearth_nb.browser.backend import TakeoverFormSetupError
+from hearth_nb.browser.backend import SIGNED_OUT_STEP, TakeoverFormSetupError
 from hearth_nb.browser.handoff import UNCLEAR_STEP
-from hearth_nb.browser.runtime import browser_host_scope, browser_session, restore_browser_turn
+from hearth_nb.browser.runtime import (
+    browser_host_scope,
+    browser_session,
+    restore_browser_turn,
+)
 from hearth_nb.browser.scope import BrowserHostScope
-from hearth_nb.flags import nb_browser_takeover_enabled
+from hearth_nb.flags import (
+    nb_browser_signed_out_prompt_enabled,
+    nb_browser_takeover_enabled,
+)
 
 _PROMPT = "Use the Hearth browser window. Reply \"done, continue\" to hand it back, or \"stop\" to end the task."
+_OPEN_PROMPT = 'Reply "open browser" to sign in again, or "stop" to end the task.'
+_KEEP_SECRETS_OUT = "Keep passwords and verification codes out of this chat."
 _Key = tuple[asyncio.AbstractEventLoop, Path, str, str]
 _TURN: ContextVar[object | None] = ContextVar("browser_takeover_turn", default=None)
 
@@ -30,6 +40,7 @@ class Takeover:
     user_id: str | None
     tool_names: frozenset[str]
     resuming: bool = False
+    sign_in_url: str = ""
 
 
 _PENDING: dict[_Key, Takeover] = {}
@@ -68,6 +79,17 @@ async def offer_takeover(scope: BrowserHostScope) -> None:
     key = _key(ctx.settings.data_dir, ctx.trace_channel, ctx.chat_id)
     if (pending := _PENDING.get(key)) and (pending.session is not session or not pending.resuming):
         return
+    allowed = frozenset(ctx.registry.tool_names)
+    allowlist = ctx.turn_route.tool_allowlist
+    task = Takeover(session, scope, ctx.user_text, ctx.user_id, allowed if allowlist is None else allowed & allowlist)
+    if scope.takeover_step == SIGNED_OUT_STEP:
+        task.sign_in_url = scope.takeover_url
+        _PENDING[key] = task
+        host = urlsplit(task.sign_in_url).hostname
+        scope.form_values.clear()
+        scope.form_problems.clear()
+        scope.handoff = f"{host} signed you out. {_OPEN_PROMPT}\n\n" + scope.progress(origin_only=True)
+        return
     try:
         if not await session.start_takeover(scope.takeover_url, scope):
             return
@@ -79,15 +101,13 @@ async def offer_takeover(scope: BrowserHostScope) -> None:
         return
     except Exception:  # Browser errors may contain private URLs.
         return
-    allowed = frozenset(ctx.registry.tool_names)
-    allowlist = ctx.turn_route.tool_allowlist
-    _PENDING[key] = Takeover(session, scope, ctx.user_text, ctx.user_id, allowed if allowlist is None else allowed & allowlist)
+    _PENDING[key] = task
     prepared = " Check any fields I prepared after the page reloads." if scope.completed_actions or scope.form_values else ""
     scope.form_values.clear()
     scope.form_problems.clear()
     scope.handoff = (
         f"I paused the browser task. {scope.takeover_step}\n\n{_PROMPT} "
-        f"Keep passwords and verification codes out of this chat.{prepared}\n\n"
+        f"{_KEEP_SECRETS_OUT}{prepared}\n\n"
         + scope.progress(origin_only=True)
     )
 
@@ -104,10 +124,12 @@ async def handle_takeover_reply(settings, config, channel, chat_id, user_id, tex
 
     if pending.resuming:
         return "Hearth is already taking control of the browser back."
+    awaiting_browser = bool(pending.sign_in_url and not pending.session.manual_control)
+    prompt = _OPEN_PROMPT if awaiting_browser else _PROMPT
     command = " ".join(text.casefold().strip().rstrip(".!").split())
     if (not typed or pending.user_id != user_id or in_media_caption_turn()
             or _TELEGRAM_VOICE_REPLY.get() or scheduled_run_active()):
-        return _PROMPT
+        return prompt
     if command == "stop":
         _PENDING.pop(key)
         reply = "I stopped the browser task."
@@ -116,6 +138,25 @@ async def handle_takeover_reply(settings, config, channel, chat_id, user_id, tex
         except Exception:
             reply += " I couldn't close the Hearth browser window."
         return reply + "\n\n" + pending.scope.progress(origin_only=True)
+    if awaiting_browser:
+        if command != "open browser":
+            return prompt
+        if not nb_browser_signed_out_prompt_enabled() or "cloud" in settings.ollama_model.casefold():
+            return 'Opening the browser requires browser takeover and a local model. Reply "stop" to end the task.'
+        pending.resuming = True
+        try:
+            # This exact URL passed the task's authorization before the redirect.
+            pending.scope.note_page(pending.sign_in_url, ())
+            with suppress(Exception):  # Browser errors may contain private URLs.
+                if await pending.session.start_takeover(pending.sign_in_url, pending.scope):
+                    return f"{_PROMPT} {_KEEP_SECRETS_OUT}"
+        finally:
+            pending.resuming = False
+            if not pending.session.manual_control:
+                _PENDING.pop(key, None)
+                with suppress(Exception):
+                    await pending.session.close()
+        return "I couldn't open the Hearth browser safely. Please start the task again."
     if command not in {"done", "continue", "done, continue", "done continue"}:
         return _PROMPT
     if not nb_browser_takeover_enabled() or "cloud" in settings.ollama_model.casefold():
@@ -124,14 +165,17 @@ async def handle_takeover_reply(settings, config, channel, chat_id, user_id, tex
     continued = False
     try:
         try:
-            url = await pending.session.finish_takeover()
+            if pending.sign_in_url:
+                url = await pending.session.finish_takeover(reload=True)
+            else:
+                url = await pending.session.finish_takeover()
         except Exception:
             return "I couldn't resume the Hearth browser.\n\n" + pending.scope.progress(origin_only=True)
         if not url:
             pending.resuming = False
             return ("Finish the manual step, then open a task page on the same site in the Hearth browser "
                     "using a link or the address bar. " + _PROMPT)
-        reply = await _continue_task(settings, config, channel, chat_id, pending, url)
+        reply = await _continue_task(settings, config, channel, chat_id, pending, pending.sign_in_url or url)
         continued = True
         return reply
     finally:
