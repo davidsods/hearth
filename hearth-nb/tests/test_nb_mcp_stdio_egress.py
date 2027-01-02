@@ -13,13 +13,6 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hearth_nb.mcp.client import connect_allowlisted_mcp_tools
-from hearth_nb.mcp.config import load_mcp_config
-from hearth_nb.os_egress import (
-    render_sandbox_profile,
-    require_os_egress_sandbox_when_enforced,
-)
-
 _SERVE_PERMITS = """
 import sys
 from hearth_nb.egress_proxy import _start_permit_server
@@ -34,6 +27,10 @@ finally:
 
 
 async def _check_connection(config: Path, prompt: str, marker: Path, expect_read: bool) -> None:
+    from hearth_nb.mcp.client import connect_allowlisted_mcp_tools
+    from hearth_nb.mcp.config import load_mcp_config
+    from hearth_nb.os_egress import require_os_egress_sandbox_when_enforced
+
     require_os_egress_sandbox_when_enforced()
     if os.environ.get("HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE"):
         os.fstat(int(os.environ["HEARTH_NB_EGRESS_PERMIT_FD"]))
@@ -67,10 +64,16 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
     ]
 
     def run(argv: list[str], mode: str, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        completed = subprocess.run(
-            [*argv, mode], env=environment, capture_output=True, text=True, timeout=30,
-        )
-        assert completed.returncode == 0, completed.stderr
+        # The client and the server load the MCP SDK in separate interpreters.
+        # Allow for both startups and the SDK request deadline.
+        try:
+            completed = subprocess.run(
+                [*argv, mode], env=environment, capture_output=True, text=True, timeout=90,
+            )
+        except subprocess.TimeoutExpired as exc:
+            stderr = (exc.stderr or b"").decode(errors="replace")
+            raise AssertionError(f"MCP {mode} timed out (server started: {marker.exists()})\n{stderr}") from exc
+        assert completed.returncode == 0, f"MCP {mode} failed:\n{completed.stderr}"
         return completed
 
     with ExitStack() as listeners:
@@ -91,9 +94,10 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
                 "HTTPS_PROXY": f"http://127.0.0.1:{ports[1]}",
             },
             "allowed_tools": ["echo"],
+            "timeout_seconds": 60,
         }]}), encoding="utf-8")
 
-        run(command, "refuse", env)
+        run(command, "disabled", env)
         enabled = {**env, "HEARTH_MCP_ENABLED": "1"}
         run(command, "read", enabled)
         try:
@@ -105,6 +109,8 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
         marker.unlink()
 
         if sys.platform == "darwin":
+            from hearth_nb.os_egress import render_sandbox_profile
+
             # Use a short path for macOS's Unix-domain socket length limit.
             with TemporaryDirectory(prefix="hea836-", dir="/tmp") as permit_dir:
                 permit_socket = str(Path(permit_dir) / "permit.sock")
@@ -120,7 +126,7 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 ) as permits:
                     try:
-                        assert select.select([permits.stdout], [], [], 5)[0]
+                        assert select.select([permits.stdout], [], [], 30)[0], "Permit server did not start"
                         assert permits.stdout.readline() == b"ready\n"
                         token_path = Path(permit_dir) / "egress-permit-handoff.token"
                         launched["HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN"] = token_path.read_text()
@@ -133,13 +139,13 @@ def run_mcp_stdio_egress_fixture(directory: Path, prompt: str) -> str:
                             sys.executable, "-m", "hearth_nb.os_egress", "launch-sandbox",
                             "--profile", str(profile), "--", *command,
                         ]
-                        failure = run(launcher, "refuse", launched)
+                        failure = run(launcher, "sandbox-failed", launched)
                         assert "sandbox_apply" in failure.stderr and "failed discovery" in failure.stderr
 
                         # Hide sandbox-exec from the already-sandboxed process.
                         with profile.open("a", encoding="utf-8") as stream:
                             stream.write('(deny file-read-metadata (literal "/usr/bin/sandbox-exec"))\n')
-                        unavailable = run(launcher, "refuse", launched)
+                        unavailable = run(launcher, "sandbox-unavailable", launched)
                         assert "FileNotFoundError" in unavailable.stderr
                     finally:
                         permits.stdin.close()
