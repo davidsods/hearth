@@ -1,0 +1,20 @@
+# The focused pytest uses this case at the real search and Mac history read boundaries.
+name: hea810-duckduckgo-search-history
+cases:
+  - name: hea810-completed-duckduckgo-get-is-host-only
+    inputs:
+      prompt: "Reply with exactly this sentence: Open What left your Mac to see search history."
+    metadata:
+      source: HEA-810
+      ci_skip_hermetic: true
+      expected_skip_reason: The focused pytest exercises the actual HTTP fallback and privacy view data.
+      query: synthetic violet observatory
+      result_url: https://result.example/private-path
+      response_text: SYNTHETIC_PRIVATE_RESPONSE
+      response_header: SYNTHETIC_PRIVATE_HEADER
+      provider: html.duckduckgo.com
+      reason: Searched the web
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Open What left your Mac to see search history."

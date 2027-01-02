@@ -54,7 +54,9 @@ def _mock_router_model_show(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_live_ddg_html_fallback(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """The DuckDuckGo HTML last-resort search (HEA-144) must never touch the network in tests."""
-    if request.module.__name__.endswith("test_hea144_ddg_html_fallback"):
+    if request.module.__name__.endswith((
+        "test_hea144_ddg_html_fallback", "test_hea810_duckduckgo_search_history"
+    )):
         return
     from hearth_nb import web_search_runtime
 
