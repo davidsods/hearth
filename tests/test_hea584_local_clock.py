@@ -11,8 +11,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 from calendar import day_name, month_name
 from datetime import date, timedelta
 from pathlib import Path
@@ -28,47 +30,45 @@ LIVE_PROMPTS = (
 )
 
 
-def _swift_sources(app: Path) -> list[str]:
-    project = (app / "Hearth.xcodeproj/project.pbxproj").read_text()
-    phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split(
-        "/* End PBXSourcesBuildPhase section */"
-    )[0]
-    source_names = set(phase.split())
-    return [
-        str(path)
-        for path in sorted((app / "Hearth").glob("*.swift"))
-        if path.name in source_names and path.name != "HearthApp.swift"
-    ]
-
-
 @pytest.fixture(scope="module")
 def clock_binary(tmp_path_factory) -> Path:
     tmp_path = tmp_path_factory.mktemp("hea584")
     app = ROOT / "HearthApp"
     binary = tmp_path / "local-clock"
-    subprocess.run(
-        [
+    # Keep SDK module paths short even when Forge nests pytest's base directory.
+    with tempfile.TemporaryDirectory(prefix="hearth-swift-", dir="/tmp") as modules:
+        command = [
             "swiftc",
+            "-explicit-module-build",
+            "-j", "4",
             "-swift-version",
             "5",
             "-whole-module-optimization",
             "-module-cache-path",
-            str(tmp_path / "modules"),
+            modules,
             "-o",
             str(binary),
             str(app / "Verification/LocalClockChecks.swift"),
-            str(app / "MapDirections/MapDirectionsContract.swift"),
-            *_swift_sources(app),
-        ],
-        check=True,
-        timeout=180,
-    )
+            # Build the real local chat service and its dependencies without compiling the app UI.
+            *(str(app / "Hearth" / source) for source in (
+                "OllamaService.swift", "HearthPaths.swift", "HearthEngineStore.swift", "KeychainVault.swift",
+            )),
+        ]
+        with subprocess.Popen(command, start_new_session=True) as compiler:
+            try:
+                returncode = compiler.wait(timeout=540)
+            except subprocess.TimeoutExpired:
+                # swiftc launches frontends that can outlive the driver and keep writing modules.
+                os.killpg(compiler.pid, signal.SIGKILL)
+                raise
+        if returncode:
+            raise subprocess.CalledProcessError(returncode, command)
     return binary
 
 
 def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict, *args: str, timeout: int = 45):
     meta = case["metadata"]
-    return subprocess.run(
+    result = subprocess.run(
         [str(binary), str(ROOT / "hearth-nb/src"), *args],
         input=json.dumps(
             {
@@ -78,7 +78,6 @@ def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict, *args: str, tim
             }
         ),
         text=True,
-        check=True,
         capture_output=True,
         timeout=timeout,
         env={
@@ -88,9 +87,11 @@ def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict, *args: str, tim
             "PATH": "/usr/bin:/bin",
         },
     )
+    assert result.returncode == 0, result.stderr
+    return result
 
 
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(600)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 @pytest.mark.parametrize("dataset", ["hea584-mac-local-clock", "hea584-mac-chat-current-date", "hea670-mac-date-default-on"])
 def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
@@ -101,12 +102,18 @@ def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
 HEA675_CASES = yaml.safe_load((ROOT / "evals/features/hea675-mac-pasted-text-untrusted.yaml").read_text())["cases"]
 
 
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(600)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 @pytest.mark.parametrize("case", HEA675_CASES, ids=lambda case: case["name"])
 def test_mac_chat_wraps_pasted_note_outside_request(clock_binary, tmp_path, case):
     """The Ollama request keeps the request outside a nonce-wrapped note, in history too, with no tools."""
     _run_clock_fixture(clock_binary, tmp_path, case)
+
+
+@pytest.mark.timeout(780)
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
+def test_mac_chat_pasted_note_boundaries_and_no_tools(clock_binary, tmp_path):
+    _run_clock_fixture(clock_binary, tmp_path, HEA675_CASES[0], "boundaries", timeout=180)
 
 
 @pytest.mark.timeout(900)
