@@ -1,0 +1,67 @@
+{
+  "accounting_since": "2026-12-31T04:38:53.249204+00:00",
+  "base": "5a3cb244b7838093edcb683b7738e19ce3c327d9",
+  "branch": "fix/hea-745",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2ca64-fdb4-7a21-ad0b-657fb605174a",
+    "head": null,
+    "start": "0537d80a8de80d337e03ac7f56aa210abd94088a"
+  },
+  "done_when": "Under the existing default-off HEA-725 flag, the standard Playwright page navigation route writes one outbound request row immediately before each allowed non-loopback top-level GET, including each redirect hop that the route actually fetches. Reuse append_egress_record for the timestamp and use the existing request row schema with a normalized hostname, fixed fetch_web_page reason, and request_body_bytes set to 0. Preserve the existing audit records and routing decisions. The new hea745- eval must pass 5/5 by driving the production route with synthetic responses and checking the exact rows in a temporary log for an initial request and redirect, including a repeated hostname. Check that flag-off, loopback, about:blank, and blocked requests produce zero outbound request rows. Exact row checks exclude URL paths, queries, headers, cookies, credentials and bodies. Change only: hearth-nb/src/hearth_nb/browser/egress_log.py, hearth-nb/src/hearth_nb/browser/route_policy.py, hearth-nb-dev/src/hearth_nb_dev/eval/browser_evaluators.py, hearth-nb-dev/src/hearth_nb_dev/eval/__main__.py, evals/features/hea745-egress-log-browser-telegram.yaml. Add a NEW eval case at evals/features/hea745-egress-log-browser-telegram.yaml naming HEA-745. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "c747bc2214c7dc191d773930118d138183d108484a6fdc3f47d05b350c0b4619",
+    "changed": "da09cf1a38b4a209ea2e99f5baa666ce9dc9788033ba0ecd8b2d05d70a06deb3",
+    "commit": "e12b108b71badc9d4b77de122e0665bfce63249a",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "cb118cac-ad49-4b3a-adaa-4fc754433ce4",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "d6e68ec1638b97aacd15767cf7b6202a8d66576dc4ad4752b83ee3a23a656320",
+      "proof": "27128a4b1f562e02a6815364a1fa7d8e595390da0babd6795dd18c45c6a62d17",
+      "requirements": "533c0d28e21c8fa9353154ff349868e201c1b5cb2d658d3a7f0733db5e92a968",
+      "review_level": "P1",
+      "tests_workflows": "5e5c227929a9f137739920d9dc1de6f20bbb890c0738e7338ae1e041d60cdd70"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 1,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-31T04:38:53.227705+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T04:39:04.594956+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T04:46:06.942537+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "b7837766318138bc7e32779e1c7b97694949b013",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-745 slice: Privacy: record browser page loads and Telegram traffic in the outbound log (HEA-725 follow-up)",
+  "worker": "codex"
+}

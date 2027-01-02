@@ -1,0 +1,21 @@
+# HEA-823: the chosen-folder fixture inspects the ZIP without a model.
+name: hea823-mac-check-settings-export
+cases:
+  - name: hea823-export-only-selected-chat-confirmed-mac-check-settings
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-823
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: Hello! How can I help?
+      data_export:
+        chosen_folder:
+          note: "The fixture greenhouse opens at 8"
+          password: "fixture-greenhouse-password-value"
+        notes: ["The fixture greenhouse opens at 8"]
+        preferences: {greenhouse_password: "fixture-greenhouse-password-value"}
+        mac_check_settings:
+          task: "Water the basil"
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["How can I help"], forbid_substrings: ["Error:"]}

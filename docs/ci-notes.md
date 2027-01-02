@@ -18,6 +18,11 @@ Draft PRs skip jobs that gate on `draft == false`. **Pull requests** always run 
 
 ### Dispatcher checks and shared-core merges
 
+- The dispatcher, verifier, and agent pytest commands attempt to raise the open-file
+  limit to 8192. HEA-762 and HEA-819 can retry the quit-drafts test outside the outer
+  Seatbelt profile. The dispatcher backs off recorded queue waits without launching
+  builders and excludes generated `docs/flags.md` from its overlap checks and the
+  Forge file queue.
 - `forge fix start` and `forge fix amend` normalize `why`, `done`, and `because`
   to one line. The worker brief retains the full multiline focused pytest
   guidance. If `forge fix start` reports a usage or argument error, the
@@ -53,11 +58,11 @@ Draft PRs skip jobs that gate on `draft == false`. **Pull requests** always run 
 ### Verification isolation and ready slots
 
 - Forge runs focused post-merge pytest under the loopback-only Seatbelt profile.
-  Four tests can retry without the outer profile because macOS rejects nested
-  Seatbelt profiles. The HEA-672 browser install test stays under Seatbelt
-  because its online Python subprocess has no inner network sandbox. Allowlisted
-  retries use scratch homes, temp directories and caches, loopback-only proxies,
-  and a Python isolation guard.
+  Allowlisted tests can retry without the outer profile when macOS blocks nested
+  Seatbelt profiles or fixture-only Apple events. The HEA-672 browser install
+  test stays under Seatbelt because its online Python subprocess has no inner
+  network sandbox. Allowlisted retries use scratch homes, temp directories and
+  caches, loopback-only proxies, and a Python isolation guard.
 - Forge snapshots the real Playwright cache, Hearth application support, and
   `Hearth*.app` under `/Applications` and `~/Applications` before and after each
   allowlisted retry. Changes fail verification and appear in `proof.json`.

@@ -6,10 +6,41 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REAL = ROOT.parent / ".venv/bin/forge"
+VENV_PY = ROOT.parent / ".venv/bin/python"
 MESSAGE = (
     "Refusing native `forge work` in this repo. "
     "Run `python3 scripts/forge-hearth.py dispatch` so the three-build and shared-core locks are held."
 )
+BOOTSTRAP = r"""
+import sys
+from forge.workflows import file_queue
+
+sys.argv = sys.argv[1:]
+flags_doc = "docs/flags.md"
+excluded_files = getattr(file_queue, "_EXCLUDED_FILES", None)
+original_shared_path = getattr(file_queue, "shared_path", None)
+if excluded_files is None or original_shared_path is None:
+    missing = ", ".join(name for name, value in (
+        ("_EXCLUDED_FILES", excluded_files), ("shared_path", original_shared_path),
+    ) if value is None)
+    print(f"Forge warning: file_queue is missing {missing}. {flags_doc} exclusion may be incomplete.",
+          file=sys.stderr)
+if excluded_files is not None:
+    excluded_files.add(flags_doc)
+
+# Forge also compares declared scopes before files have changed.
+def shared_path(a, b, **kwargs):
+    if flags_doc in (a.replace("\\", "/"), b.replace("\\", "/")):
+        return None
+    return original_shared_path(a, b, **kwargs)
+
+if original_shared_path is not None:
+    file_queue.shared_path = shared_path
+
+from forge.cli import main
+
+sys.exit(main())
+"""
 
 
 def main() -> int:
@@ -19,9 +50,13 @@ def main() -> int:
     if args and args[0] == "work" and os.environ.get("HEARTH_FORGE_DISPATCH") != "1":
         print(MESSAGE, file=sys.stderr)
         return 2
+    if VENV_PY.exists():
+        os.execv(str(VENV_PY), [str(VENV_PY), "-P", "-c", BOOTSTRAP, *sys.argv])
     if not REAL.is_file():
         print(f"Forge is not installed at {REAL}", file=sys.stderr)
         return 127
+    print(f"Forge warning: {VENV_PY} is missing. Using native Forge without the docs/flags.md exclusion.",
+          file=sys.stderr)
     os.execv(str(REAL), [str(REAL), *args])
     return 127
 

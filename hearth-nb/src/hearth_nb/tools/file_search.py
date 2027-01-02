@@ -315,7 +315,7 @@ class SearchLocalFilesTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Search local files by name or text snippet under configured roots. Read-only."
+            "Search local files by name or text snippet in folders saved in Connections. Read-only."
         )
 
     @property
@@ -338,8 +338,8 @@ class SearchLocalFilesTool(Tool):
         if not term:
             return ToolResult("TOOL_ERROR: file search query must not be empty.")
         cap = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
-        roots = [root for root in _configured_search_roots() or [] if root.is_dir()]
+        roots = connection_scopes.folders()
         if not roots:
-            return ToolResult(connection_scopes.denied(connection_scopes.FILE_DENIED))
+            return ToolResult(connection_scopes.denied(connection_scopes.NO_CONNECTED_FOLDERS))
         hits = await search_files_async(term, roots=roots, limit=cap)
         return ToolResult(format_file_search_hits(hits))

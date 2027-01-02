@@ -1,0 +1,23 @@
+name: hea812-mac-day-one-ideas-opt-in
+cases:
+  - name: hea812-mac-day-one-ideas-opt-in
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-812
+      flag: HEARTH_NB_DAY_ONE_IDEAS_ENABLED
+      mock_call_tools: []
+      mock_reply: ok
+      mac_day_one_ideas:
+        at: "2030-01-07T10:00"
+        meetings: ["Gallery setup", "Costume fitting"]
+        mail:
+          Lighting plan: Projects
+          Seating chart: Archive
+          Private receipt: INBOX
+        expected:
+          Gallery setup: "calendar on January 8, 2030"
+          Costume fitting: "calendar on January 9, 2030"
+          Lighting plan: "subject “Lighting plan”"
+        never_shown: ["Seating chart", "Private receipt"]
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

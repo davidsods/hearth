@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2027-01-01T12:25:24.293462+00:00",
+  "base": "5b5dfdf5867e52fe55fe68e1df02e810a3701aeb",
+  "branch": "fix/hea-823",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2d136-6c8b-7342-898d-60ab2734f22d",
+    "head": null,
+    "start": "bd65f12b7d7b24dd40cc533a86cf354062672040"
+  },
+  "done_when": "Add an internal, default-off option to the HEA-769 chosen-folder exporter for the selected chat's Mac check settings. Read the existing Hearth database read-only and allowlist the state and schedule of enabled or paused early-meeting checks and the time and redacted task text of confirmed weekday reminders. Exclude pending proposals, other chats' records, calendar identifiers, delivered updates, and run logs. Put the redacted records in Markdown and JSON, with matching manifest counts and README coverage. Preserve existing export defaults and chat export behavior. Add a synthetic eval and focused pytest that inspect the ZIP for eligible settings, excluded records, and planted secrets, and verify that cancellation skips data collection and file writes. Change only: hearth-nb/src/hearth_nb/data_export.py, hearth-nb-dev/src/hearth_nb_dev/eval/data_export_fixture.py, evals/features/hea823-mac-check-settings-export.yaml. Add a NEW eval case at evals/features/hea823-mac-check-settings-export.yaml naming HEA-823. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2027-01-01T12:25:24.270920+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2027-01-01T12:25:33.285540+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "093bf4cbbfbbfa6d285aec64eaf70230e49379d9",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-823 slice: Follow-up for HEA-769: Mac app: export my Hearth data to a folder I pick",
+  "worker": "codex"
+}

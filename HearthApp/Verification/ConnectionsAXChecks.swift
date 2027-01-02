@@ -10,6 +10,7 @@ struct ConnectionsAXChecks {
         let files: Files?
         let calendarEmail: CalendarEmail?
         let defaultRows: DefaultRows?
+        let workspaceLabels: Bool?
 
         struct DefaultRows: Decodable {
             let wholeServiceFlag, personalSourcesFlag: String
@@ -180,6 +181,53 @@ struct ConnectionsAXChecks {
             let expected = zip(names, statuses).map { $0 + "=" + $1 }
             precondition(rows == expected, "Unexpected AX rows: \(texts)")
             print("AX rows", rows)
+        }
+
+        if fixture.workspaceLabels == true {
+            func waitFor(_ description: String, _ condition: () -> Bool) async {
+                let deadline = ContinuousClock.now + .seconds(5)
+                while ContinuousClock.now < deadline {
+                    view.layoutSubtreeIfNeeded()
+                    if condition() { return }
+                    await Task.yield()
+                }
+                preconditionFailure("Missing \(description). AX tree: \(accessibilityText(view))")
+            }
+
+            let composerContentType = NSTextContentType(rawValue: "hearth.chatMessage")
+            func composer(in container: NSView) -> NSTextField? {
+                if let field = container as? NSTextField, field.contentType == composerContentType { return field }
+                return container.subviews.lazy.compactMap { composer(in: $0) }.first
+            }
+
+            await waitFor("native composer") { composer(in: view) != nil }
+            let field = composer(in: view)!
+            precondition(field.accessibilityLabel() == "Message Hearth",
+                         "Expected composer AXDescription Message Hearth, got \(field.accessibilityLabel() ?? "(none)")")
+            let help = "Shift-Return adds a new line. Return sends the message."
+            precondition(field.accessibilityHelp() == help, "Missing composer keyboard help")
+
+            try await navigate(connections: true)
+            let reviews = [
+                ("Review Privacy & Security", "x-apple.systempreferences:com.apple.preference.security"),
+                ("Review Notifications", "x-apple.systempreferences:com.apple.Notifications-Settings.extension"),
+            ]
+            for (label, destination) in reviews {
+                await waitFor(label) { find(label, role: .link, in: view) != nil }
+                let link = find(label, role: .link, in: view)!
+                precondition(link.responds(to: NSSelectorFromString("accessibilityPerformPress")),
+                             "Missing AXPress for \(label)")
+                let count = opened.count
+                precondition(press(label, role: .link, in: view))
+                await waitFor("URL activation for \(label)") { opened.count > count }
+                precondition(opened.dropFirst(count).map(\.absoluteString) == [destination],
+                             "Unexpected URL activation for \(label): \(opened)")
+            }
+            try await navigate(connections: false)
+            await waitFor("composer after returning to chat") {
+                composer(in: view)?.accessibilityLabel() == "Message Hearth"
+            }
+            return
         }
 
         if let recovery = fixture.engineRecovery {
