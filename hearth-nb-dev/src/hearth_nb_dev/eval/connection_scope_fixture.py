@@ -9,12 +9,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hearth_nb.mail import runtime
-from hearth_nb.scheduled_tasks.runner import ScheduledRunResult
-from hearth_nb.scheduled_tasks.service import ScheduledTaskService
-from hearth_nb.scheduled_tasks.store import ScheduledJob
-from hearth_nb.settings import NbSettings
-
 
 async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
     if fixture.get("whole_calendar_read"):
@@ -34,6 +28,13 @@ async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
         return result.stdout.strip()
     if fixture.get("native_reads"):
         return await _run_native_read_fixture(data_dir)
+
+    # Keep the Calendar subprocess from loading the scheduled Mail runtime.
+    from hearth_nb.mail import runtime
+    from hearth_nb.scheduled_tasks.runner import ScheduledRunResult
+    from hearth_nb.scheduled_tasks.service import ScheduledTaskService
+    from hearth_nb.scheduled_tasks.store import ScheduledJob
+    from hearth_nb.settings import NbSettings
 
     owner = str(fixture["owner_chat"])
     now = datetime(2026, 1, 2, 8, tzinfo=timezone.utc).timestamp()
@@ -208,6 +209,7 @@ def _run_whole_calendar_read_fixture(data_dir: Path) -> str:
     scope_file = data_dir / "connection-scopes.json"
     flag = "HEARTH_NB_CALENDAR_WHOLE_READ_ENABLED"
     authorization = 3
+    authorization_checks = []
     opened = []
     searches = []
 
@@ -235,8 +237,12 @@ def _run_whole_calendar_read_fixture(data_dir: Path) -> str:
         opened.append(True)
         return SimpleNamespace(init=lambda: store)
 
+    def authorization_status(entity):
+        authorization_checks.append(entity)
+        return authorization
+
     eventkit = SimpleNamespace(
-        EKEventStore=SimpleNamespace(authorizationStatusForEntityType_=lambda _: authorization, alloc=allocate),
+        EKEventStore=SimpleNamespace(authorizationStatusForEntityType_=authorization_status, alloc=allocate),
         EKEventAvailabilityFree=1,
     )
     foundation = SimpleNamespace(NSDate=SimpleNamespace(dateWithTimeIntervalSince1970_=float))
@@ -251,11 +257,12 @@ def _run_whole_calendar_read_fixture(data_dir: Path) -> str:
             scope_file.unlink(missing_ok=True)
         else:
             scope_file.write_text(saved)
+        authorization_checks.clear()
         opened.clear()
         searches.clear()
         reply = ask()
         assert "Choose a Mac calendar in Connections" in reply, reply
-        assert not opened and not searches
+        assert not authorization_checks and not opened and not searches
         assert (scope_file.read_text() if scope_file.exists() else None) == saved
 
     try:
@@ -281,7 +288,7 @@ def _run_whole_calendar_read_fixture(data_dir: Path) -> str:
             for authorization in (2, 4):  # Denied and write-only.
                 reply = ask()
                 assert "System Settings" in reply and "Synthetic" not in reply, reply
-                assert not searches and scope_file.read_text() == connected
+                assert not opened and not searches and scope_file.read_text() == connected
             authorization = 3
 
             scope_file.write_text('{"calendar": {"id": "selected"}}')
