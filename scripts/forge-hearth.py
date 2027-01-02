@@ -157,12 +157,27 @@ def synthetic_scope_edit(path, base_entry, head_entry):
             and (base_entry.startswith(b"100") or (kind == "test" and not base_entry)))
 
 
-def check_new_evals(cwd, paths, refs=("origin/main",)):
+def check_approved_eval_edits(paths):
+    if not paths:
+        return ()
+    check_paths(paths, limit_scope=False)
+    for path in paths:
+        if (path.startswith(("evals/baselines/", "hearth-nb/evals/baselines/"))
+                or not path.startswith(("evals/", "hearth-nb/evals/"))):
+            raise Hold("approved eval edits may only name non-baseline eval datasets")
+    return tuple(paths)
+
+
+def check_new_evals(cwd, paths, refs=("origin/main",), approved_eval_edits=()):
+    approved = set(check_approved_eval_edits(approved_eval_edits))
     for path in sorted(paths):
         if not path.startswith(("evals/", "hearth-nb/evals/")):
             continue
-        if (path.startswith(("evals/baselines/", "hearth-nb/evals/baselines/"))
-                or any(read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], cwd) for ref in refs)):
+        if path.startswith(("evals/baselines/", "hearth-nb/evals/baselines/")):
+            raise Hold("existing eval datasets and baselines are outside the approved scope")
+        if path in approved:
+            continue
+        if any(read(["git", "--literal-pathspecs", "ls-tree", ref, "--", path], cwd) for ref in refs):
             raise Hold("existing eval datasets and baselines are outside the approved scope")
 
 
@@ -184,7 +199,8 @@ def guard_diff(args):
     extra = set(changed) - set(args.paths) - set(operator_paths)
     if extra - set(getattr(args, "fix_test_paths", ())):
         raise Hold("actual changes include paths outside the approved scope")
-    check_new_evals(args.checkout, changed, (args.base, "origin/main"))
+    check_new_evals(args.checkout, changed, (args.base, "origin/main"),
+                    approved_eval_edits=getattr(args, "approved_eval_edits", ()))
     synthetic = set()
     for path in sorted(extra):
         def entry(ref):
@@ -204,7 +220,12 @@ def guard_diff(args):
 
 
 def is_safety(paths, safety="normal"):
-    return safety == "architecture" or paths_match(paths, "safety_paths")
+    return safety in ("safety", "architecture") or paths_match(paths, "safety_paths")
+
+
+def normalize_safety(safety):
+    """Accept the old spelling from workers launched before a reload."""
+    return "safety" if safety == "architecture" else safety
 
 
 def item_slug(args):
@@ -354,7 +375,7 @@ def dispatch(args):
             raise Hold("declared --paths do not cover the Forge item's recorded paths")
     with ExitStack() as stack:
         paths = [*args.paths, *getattr(args, "operator_paths", ())]
-        check_new_evals(args.checkout, paths)
+        check_new_evals(args.checkout, paths, approved_eval_edits=getattr(args, "approved_eval_edits", ()))
         acquire_build(paths, stack)
         count = preflight(paths, args.item)
         print(f"Dispatch gate passed with {count} open non-draft PRs", flush=True)
@@ -389,7 +410,9 @@ def main():
         child.add_argument("--item", required=True)
         child.add_argument("--paths", nargs="+", required=True)
         child.add_argument("--operator-paths", nargs="+", default=[], help="explicit operator-approved scope additions")
-        child.add_argument("--safety", choices=["normal", "architecture"], required=True)
+        child.add_argument("--approved-eval-edits", nargs="+", default=[],
+                           help="explicit operator-approved existing eval dataset paths; baselines stay blocked")
+        child.add_argument("--safety", type=normalize_safety, choices=["normal", "safety"], required=True)
         if command != "dispatch":
             child.add_argument("--base", required=True)
             child.add_argument("--head", default="HEAD")
@@ -412,6 +435,7 @@ def main():
         check_paths(args.paths)
         if args.operator_paths:
             check_paths(args.operator_paths, limit_scope=False)
+        check_approved_eval_edits(args.approved_eval_edits)
         {"dispatch": dispatch, "review": review, "verify": verify}[args.command](args)
     except (Hold, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"HOLD: {error}", file=sys.stderr)

@@ -10,11 +10,13 @@ stays behind, with the reason, so a new table fails a test until someone decides
 from __future__ import annotations
 
 import asyncio
+import errno
 import io
 import json
 import os
 import re
 import sqlite3
+import stat
 import zipfile
 from contextlib import closing
 from dataclasses import dataclass
@@ -85,10 +87,19 @@ SECTIONS = (
     Section("purchases", "Saved receipts and warranties", "purchases", ("item", "shop", "bought_on", "price", "currency", "return_by", "covered_until", "receipt_path"),
             "chat_id=:chat", "bought_on DESC, id DESC", "item"),
     Section("skills", "Skills", "skills", ("name", "description", "status", "instructions_md", "created_at"), order="name", label="name"),
+    Section("mac_checks", "Early-meeting checks", "mac_checks", ("state", "at", "before"),
+            "chat=:chat AND json_extract(body, '$.state') IN ('on', 'paused')"),
+    Section("mac_weekday_reminders", "Weekday reminders", "mac_weekday_reminders", ("at", "task"),
+            "chat=:chat AND json_extract(body, '$.state')='confirmed'"),
 )
+_MAC_CHECK_SECTIONS = frozenset({"mac_checks", "mac_weekday_reminders"})
 
 # A column that is worked out rather than stored under that name.
-_WORKED_OUT = {("reminders", "repeats"): "(SELECT description FROM reminder_recurrence WHERE reminder_id=reminders.id)"}
+_WORKED_OUT = {
+    ("reminders", "repeats"): "(SELECT description FROM reminder_recurrence WHERE reminder_id=reminders.id)",
+    **{(section.table, column): f"json_extract(body, '$.{column}')"
+       for section in SECTIONS if section.key in _MAC_CHECK_SECTIONS for column in section.columns},
+}
 
 _CHAT = "chat history and unfinished work, which this export doesn't cover"
 _INTERNAL = "Hearth's own bookkeeping"
@@ -102,8 +113,6 @@ NOT_EXPORTED = {
                      "nudges", "nudge_mail", "nudge_seen", "nudges_off", "offers_made", "offers_off", "quiet_held", "quiet_claims", "quiet_reports",
                      "mac_check_updates", "mac_check_runs", "mac_check_beat", "events", "spans", "turns"), _INTERNAL),
     **dict.fromkeys(("thread_documents", "thread_photos", "research_turn_cache", "indexed_file", "indexed_folder", "indexed_passage", "drafts", "hearth_calendar_events"), _COPY),
-    "mac_checks": "settings for this Mac's checks, kept readable in mac-checks.json",
-    "mac_weekday_reminders": "settings for this Mac's reminder checks, with delivered text shown in the originating chat",
 }
 
 _COPY_OF = r"(?:a|an|the)\s+(?:full\s+|complete\s+|local\s+)?(?:copy|export|backup|archive|zip(?:\s+file)?)\s+(?:of|with)"
@@ -222,12 +231,15 @@ def _open_read_only(path: Path) -> sqlite3.Connection | None:
     return db
 
 
-def collect(data_dir: Path, *, chat_id: str, user_id: str, library: str) -> tuple[dict[str, list[dict[str, Any]]], int]:
+def collect(
+    data_dir: Path, *, chat_id: str, user_id: str, library: str, include_mac_check_settings: bool = False,
+) -> tuple[dict[str, list[dict[str, Any]]], int]:
     """Every section's entries for this person, and how many had something hidden. ``library`` is whose saved pages."""
     who = {"chat": chat_id, "user": user_id, "owner": library}
     secrets = _secret_values()
     paths = {"hearth": resolve_hearth_db_path(data_dir), "packages": Path(data_dir).expanduser() / "nb" / "package_watches.sqlite"}
-    found: dict[str, list[dict[str, Any]]] = {section.key: [] for section in SECTIONS}
+    sections = tuple(section for section in SECTIONS if include_mac_check_settings or section.key not in _MAC_CHECK_SECTIONS)
+    found: dict[str, list[dict[str, Any]]] = {section.key: [] for section in sections}
     masked = 0
     for name, path in paths.items():
         db = _open_read_only(path)
@@ -235,7 +247,7 @@ def collect(data_dir: Path, *, chat_id: str, user_id: str, library: str) -> tupl
             continue
         with closing(db):
             db.execute("BEGIN")  # one moment in time, even if something is saved meanwhile
-            for section in (one for one in SECTIONS if one.database == name):
+            for section in (one for one in sections if one.database == name):
                 there = {row["name"] for row in db.execute(f"PRAGMA table_info({section.table})")}
                 if not there:
                     continue  # that feature was never used
@@ -290,7 +302,12 @@ def _markdown(section: Section, records: list[dict[str, Any]]) -> str:
 
 
 def _readme(counts: dict[str, int], masked: int, made: str) -> str:
-    rows = [f"- {section.title}: {counts[section.key]} (`readable/{section.key}.md`)" for section in SECTIONS if counts[section.key]]
+    rows = [f"- {section.title}: {counts[section.key]} (`readable/{section.key}.md`)" for section in SECTIONS if counts.get(section.key)]
+    mac_checks = (
+        "- Pending Mac check proposals, calendar identifiers, delivered check updates and run logs."
+        if _MAC_CHECK_SECTIONS & counts.keys()
+        else "- Settings for Hearth's checks of this Mac. Those are in `mac-checks.json`."
+    )
     return "\n".join([
         "# Your Hearth data", "", f"Made on {made}, on your Mac. Nothing was sent anywhere.", "",
         "- `readable/` has pages you can open in any text app.", "- `data/` has the same entries as JSON, for other programs.",
@@ -300,7 +317,7 @@ def _readme(counts: dict[str, int], masked: int, made: str) -> str:
         "- Your chat messages, and files or pictures you sent.",
         "- Lists, reminders and other things that belong to a different Hearth chat.",
         "- Mail, calendar and contacts. Those stay in their own apps.",
-        "- Settings for Hearth's checks of this Mac. Those are in `mac-checks.json`.",
+        mac_checks,
         "- Spending and bill totals. Hearth works those out from your mail when you ask, and doesn't keep them.", "",
         "This file isn't encrypted. Anyone who can open it can read it.", "",
     ])
@@ -312,7 +329,7 @@ def build(found: dict[str, list[dict[str, Any]]], masked: int, now: datetime) ->
     counts = {key: len(records) for key, records in found.items()}
     files = {"README.md": _readme(counts, masked, made)}
     for section in SECTIONS:
-        if records := found[section.key]:
+        if records := found.get(section.key):
             files[f"data/{section.key}.json"] = json.dumps(records, ensure_ascii=False, indent=2) + "\n"
             files[f"readable/{section.key}.md"] = _markdown(section, records)
     files["manifest.json"] = json.dumps({
@@ -347,6 +364,23 @@ def _check(data: bytes, counts: dict[str, int]) -> None:
             for value in (part for record in records for item in record.values() for part in (item if isinstance(item, list) else [item])):
                 if _clean(value, secrets) != value or (isinstance(value, str) and key != "packages" and contains_secret(value)):
                     raise ValueError("a secret was left in")
+
+
+def save_export_to_folder(
+    data_dir: Path, *, chat_id: str, user_id: str, library: str, destination: Path | None = None,
+    include_mac_check_settings: bool = False,
+) -> Path | None:
+    """Save a private export in an existing chosen folder, or return None on cancellation."""
+    if destination is None:
+        return None
+    if not stat.S_ISDIR(destination.stat().st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), destination)
+
+    found, masked = collect(
+        data_dir, chat_id=chat_id, user_id=user_id, library=library, include_mac_check_settings=include_mac_check_settings,
+    )
+    now = datetime.now().astimezone()
+    return _write_new(destination, f"hearth-export-{now:%Y-%m-%d}.zip", build(found, masked, now))
 
 
 # ---------------------------------------------------------------- the turn and the yes

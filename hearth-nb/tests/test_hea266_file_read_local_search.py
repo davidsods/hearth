@@ -14,11 +14,13 @@ from hearth_nb.app import load_settings
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.types import InboundDocument
+from hearth_nb.settings import reload_settings
+from hearth_nb.tools.file_search import SearchLocalFilesTool
 from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 
 
 @pytest.fixture
-def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_connected_folder) -> Path:
     allowed = tmp_path / "seed"
     allowed.mkdir()
     (allowed / "AFTER-EVERY-TASK.md").write_text("Every task ends with a NEAR-MATCH-MARKER note.")
@@ -31,6 +33,7 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
     monkeypatch.setenv("HEARTH_NB_CONNECTION_SCOPES", "0")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(allowed))
+    save_connected_folder(allowed)
     monkeypatch.setattr(file_read_turn, "_spotlight", lambda term, root: [])
     return allowed
 
@@ -232,9 +235,19 @@ def test_eval_lane_stages_local_files_in_work_dir(
 ) -> None:
     monkeypatch.delenv("HEARTH_FILE_SEARCH_ROOTS", raising=False)
     monkeypatch.delenv("HEARTH_NB_FILE_READ", raising=False)
+    monkeypatch.delenv("HEARTH_NB_FILE_SEARCH_ENABLED", raising=False)
     monkeypatch.delenv("HEARTH_DATA_DIR", raising=False)
-    with enable_eval_file_search(_runtime(tmp_path)):  # type: ignore[arg-type]
-        assert os.environ["HEARTH_DATA_DIR"] == str((tmp_path / "work").resolve())
+    saved = tmp_path / "work" / "connection-scopes.json"
+    with monkeypatch.context() as env:
+        env.setenv("HOME", str(tmp_path))
+        with enable_eval_file_search(_runtime(tmp_path)):  # type: ignore[arg-type]
+            assert os.environ["HEARTH_DATA_DIR"] == str((tmp_path / "work").resolve())
+            reload_settings()
+            found = asyncio.run(SearchLocalFilesTool().execute(query="README-eval-fixture"))
+            assert saved.is_file()
+        reload_settings()
+    assert "README-eval-fixture.md" in found
+    assert not saved.exists()
     assert "HEARTH_DATA_DIR" not in os.environ
 
 

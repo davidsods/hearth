@@ -1,0 +1,12 @@
+name: hea836-mcp-stdio-egress
+cases:
+  - name: hea836-read-through-confined-stdio
+    inputs:
+      prompt: synthetic MCP network confinement check
+    metadata:
+      source: HEA-836
+      mcp_stdio_egress_eval_fixture: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: Discovered echo and read synthetic stdio data with direct, proxy and DNS blocked.

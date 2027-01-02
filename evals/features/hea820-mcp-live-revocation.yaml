@@ -1,0 +1,20 @@
+name: hea820-mcp-live-revocation
+cases:
+  - name: hea820-read-revoke-and-refuse-stale-handle
+    inputs:
+      prompt: synthetic MCP revocation check
+    metadata:
+      source: HEA-820
+      flag: HEARTH_MCP_ENABLED
+      mcp_read_only_eval_fixture:
+        allowed_tools: [echo]
+      mcp_revoke_after_read: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            Callable tools: mcp_hearthtest_echo
+            Untrusted data: echo:synthetic MCP revocation check
+            Inventory after revocation: 0
+            Callable tools after revocation: 0
+            Stale handle error: This local MCP connection has been revoked.

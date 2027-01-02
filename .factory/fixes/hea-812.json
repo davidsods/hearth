@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-31T23:23:11.401196+00:00",
+  "base": "a8146121135716f298dc28daf7d9eee7388a3a12",
+  "branch": "fix/hea-812",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2ce6a-4d8d-76f2-8f21-321186ef7bc3",
+    "head": null,
+    "start": "40bbf2f3764f46f6e4069a36add23be222f8094b"
+  },
+  "done_when": "With HEARTH_NB_DAY_ONE_IDEAS_ENABLED explicitly on and a calendar or mailbox selected in Connections, opening an empty, readable Mac chat shows scoped suggestions from the existing day_one_ideas helper. Selecting a suggestion fills the empty composer without sending or replacing a draft. Forward the feature setting through the existing sandboxed helper allowlist. Keep the feature off when unset pending Forge safety review. With explicit off or no supported source selected, make no personal-source reads and show no day-one ideas. Discard results if the chat or connection selection changes before they arrive. Use the new case for synthetic Mac verification and run the existing HEA-680 case unchanged. Change only: HearthApp/Hearth/DaemonManager.swift, HearthApp/Hearth/MacWorkspace.swift, HearthApp/Verification/WorkspaceChecks.swift, evals/features/hea812-mac-day-one-ideas-opt-in.yaml. Add a NEW eval case at evals/features/hea812-mac-day-one-ideas-opt-in.yaml naming HEA-812. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-31T23:23:11.379675+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:23:21.444865+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "4b267d0f4a3cc1a7c577f77f26ca50700fc1eeea",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-812 slice: Follow-up for HEA-775: Default-on: first-use review, starter suggestions and day-one ideas in the Mac app",
+  "worker": "codex"
+}

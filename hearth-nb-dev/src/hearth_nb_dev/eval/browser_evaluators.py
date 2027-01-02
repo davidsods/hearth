@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
@@ -353,6 +355,25 @@ class BrowserTableCsvContract(Evaluator):
                 "collision_preserved_existing_bytes": collision.read_bytes() == b"existing file",
                 "no_staged_files_left": set(folder.iterdir()) == {path, collision},
             }
+
+
+@dataclass
+class BrowserOutboundRequestLogCheck(Evaluator):
+    def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        # The eval runner pins its own audit log before evaluating cases.
+        # Run the probe in a fresh process so only synthetic requests reach its log.
+        result = subprocess.run(
+            [
+                sys.executable, "-c",
+                (
+                    "import asyncio, json\n"
+                    "from hearth_nb_dev.eval.browser_route_fixture import probe_browser_outbound_requests\n"
+                    "print(json.dumps(asyncio.run(probe_browser_outbound_requests())))"
+                ),
+            ],
+            check=True, capture_output=True, text=True, timeout=15,
+        )
+        return json.loads(result.stdout)
 
 
 @dataclass

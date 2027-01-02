@@ -1,0 +1,107 @@
+{
+  "accounting_since": "2026-12-29T10:56:58.686787+00:00",
+  "base": "458e6442ee4bcdfde8989ad5472b6a2aa334495c",
+  "branch": "fix/hea-670",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "cf7eeff2-32f4-40b5-b107-91ff8575ec2d",
+      "rounds": 0,
+      "start": "bf0b269e777edd96189ddc6a756e3f6caef1eff9"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "Default the existing hearth.macLocalClock.enabled preference to on when unset. An explicit false still uses the exact previous system prompt without sampling the clock. Add the synthetic hea670-mac-date-default-on case to the existing Swift and pytest checks. Verify that successive text requests in the same chat sample the clock after local Ollama preflight and include the correct date, weekday, time, offset and time-zone identifier on both sides of midnight. With the preference unset, verify on local qwen4:35b-a3b that Mac chat answers today and tomorrow correctly and declines to report live weather. Obtain Architecture design review before merge. Change only: HearthApp/Hearth/OllamaService.swift, HearthApp/Verification/LocalClockChecks.swift, tests/test_hea584_local_clock.py, evals/features/hea670-mac-date-default-on.yaml. Add a NEW eval case at evals/features/hea670-mac-date-default-on.yaml naming HEA-670 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 1,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "HearthApp/Hearth/OllamaService.swift",
+      "file": "HearthApp/Hearth/OllamaService.swift",
+      "gain": 3,
+      "harm": 2,
+      "line": 109,
+      "outcome": "follow-up",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Gate: proof list",
+      "work": 1
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "5f42fe57442018f2d07e8df0aea28d53aa46444eff0b45620cd6b24daea37407",
+    "changed": "a6180a438a827af62952c897b88b2b300e5ba74718ae3296d75247284d4acb98",
+    "commit": "2874cae5970ba1eca3aa2038ac6d88584fdc3de9",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 1, Harm 2\nRaise: Gate\nCase: normal use - the branch reaches the merge gate with a synthetic clock test as its only listed proof. That test can pass without the required Architecture design review. Add a proof-list entry pointing to the Architecture review record so the merge gate can verify this requirement.",
+        "file": "HearthApp/Hearth/OllamaService.swift",
+        "gain": 3,
+        "harm": 2,
+        "line": 109,
+        "priority": "P1",
+        "title": "Gate: proof list",
+        "work": 1
+      }
+    ],
+    "id": "47b6518c-c557-49c1-b267-aa3f32354686",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "377f2bc0bad341cd2658da5dacc4def90cdfbe09d74c63e2dcea9da65edce7b0",
+      "product": "82ec2258138748ebecce2f364b65bebc3dbadbc7c61c5eac87b37fb239426026",
+      "proof": "9f230facb75bbae771fd9fb39282116a453da3b9f0135be563cedfe488256910",
+      "requirements": "defa051ca7f00e5d6165de6deea8b368d7fa92a6433719e4c75e8b667837d6fb",
+      "review_level": "P1",
+      "tests_workflows": "f0fedf8ff0d7bb017aecbe8a34f2c0e2ab052cff18582a87bcf12639ff406f44"
+    },
+    "status": "clean"
+  },
+  "reviewer": "codex",
+  "round": 2,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T10:56:58.671085+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T10:57:08.418655+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T11:50:02.777589+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T11:51:53.089949+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "4ca8ea0cc6084f2dd52b2976f1588cddedb201fc",
+    "keys": {},
+    "round": null
+  },
+  "tool": "claude",
+  "touch_ids": [
+    "93eaa99821b4760b5dfb459e"
+  ],
+  "touch_tracking": true,
+  "touches": 1,
+  "why": "HEA-670 slice: Mac chat knows today's date by default",
+  "worker": "claude"
+}

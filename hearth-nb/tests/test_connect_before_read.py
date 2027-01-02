@@ -70,17 +70,22 @@ def test_calendar_opens_only_while_connected(connections, monkeypatch, scopes):
             saved.write_text(json.dumps(invalid))
         reply = ask()
         assert not opened
-        assert "Mac Calendar" in reply and "Connections" in reply
+        assert "Choose a Mac calendar in Connections" in reply
 
     saved.write_text(json.dumps({"calendar": choice}))
     assert "No events on your calendar" in ask()
-    assert opened and predicates == [[selected] if scopes == "1" else None]
+    assert opened and predicates == [[selected]]
 
     saved.write_text("{}")
     reply = ask()
     assert len(opened) == 1
-    assert "Mac Calendar" in reply and "Connections" in reply
+    assert "Choose a Mac calendar in Connections" in reply
 
+
+def test_hea807_whole_calendar_read_requires_current_consent(tmp_path):
+    from hearth_nb_dev.eval.connection_scope_fixture import run_connection_scope_fixture
+
+    asyncio.run(run_connection_scope_fixture(tmp_path, {"whole_calendar_read": True}))
 
 def test_apple_mail_launches_only_while_connected_with_scopes_off(connections, monkeypatch):
     saved = connections

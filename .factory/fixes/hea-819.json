@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-31T23:47:40.610035+00:00",
+  "base": "a8146121135716f298dc28daf7d9eee7388a3a12",
+  "branch": "fix/hea-819",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2ce80-bff0-7703-8131-eb12a706537b",
+    "head": null,
+    "start": "93530b470db9f29bc1e861fc081544726d0e58aa"
+  },
+  "done_when": "The new synthetic case extends the existing native Quit harness to exercise the shipped HEA-788 defaults with both chat preferences unset. In an interactive macOS session, the harness opens the native Find in Chats sheet, verifies that Quit dismisses it, and confirms on relaunch that saved history and the exact unsent and interrupted drafts are restored without a late reply being saved. Preserve the existing Quit coverage and product defaults. Record a passing focused pytest run and a 5/5 feature_eval_run.py result on the same main commit with local Ollama reachable, qwen4:35b-a3b selected, and live search disabled. Change only: tests/test_hea560_quit_drafts.py, HearthApp/Verification/QuitDraftChecks.swift, evals/features/hea819-mac-quit-draft-restoration.yaml. Add a NEW eval case at evals/features/hea819-mac-quit-draft-restoration.yaml naming HEA-819. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-31T23:47:40.586353+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T23:47:52.388433+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "2e1c9dd97012361252d58e210c88acb6e6fcd8d1",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-819 slice: Follow-up for HEA-788: Mac chat: show my message right away and give a Stop button while Hearth replies, on by default (HEA-781 slice 2)",
+  "worker": "codex"
+}

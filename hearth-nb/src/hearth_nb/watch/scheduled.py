@@ -77,8 +77,9 @@ def scheduled_watch_summary(payload: dict[str, Any]) -> str:
             f"I'll only read the page and message you here.\n{watch_url_label(args.url)}"
         )
     return _safe_reply(
-        f"Set up a page watch in this chat for {what}.\n"
-        f"{schedule.label} ({schedule.tz})\n{watch_url_label(args.url)}"
+        f"Set up a page watch for {what}.\n"
+        f"{schedule.label} ({schedule.tz})\n{watch_url_label(args.url)}\n"
+        "I'll notify you in this chat when that condition becomes true."
     )
 
 

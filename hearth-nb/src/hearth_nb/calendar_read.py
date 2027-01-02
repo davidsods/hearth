@@ -68,7 +68,7 @@ _MSG_GOOGLE_ONLY = (
     "Privacy & Security → Calendars and allow Hearth."
 )
 _MAC_FAILED = "I couldn't read your Mac calendar just now."
-_MAC_CONNECT = "Connect Mac Calendar in Connections, then ask again."
+_MAC_CONNECT = "Choose a Mac calendar in Connections, then ask again."
 _GOOGLE_FAILED = "I couldn't read your Google Calendar just now."
 CALENDAR_DAY_UNRESOLVED_MSG = "which day do you mean?"
 _MONTHS = {
@@ -507,8 +507,8 @@ class EventKitCalendarBackend:
     def list_events(self, *, start: datetime, end: datetime, limit: int | None = None) -> CalendarListResult:
         if sys.platform != "darwin":
             return CalendarListResult((), "unavailable", "Calendar read requires macOS.")
-        identifier = connection_scopes.calendar_identifier()
-        if identifier is None:
+        scope = connection_scopes.calendar_read_scope()
+        if scope is None:
             return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
         try:
             import EventKit  # type: ignore[import-not-found]
@@ -518,13 +518,13 @@ class EventKitCalendarBackend:
                 (), "unavailable", "EventKit bindings missing (pyobjc-framework-EventKit, MIT)."
             )
         try:
-            store = EventKit.EKEventStore.alloc().init()
-            scoped = connection_scopes.enabled()
-            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in ({3} if scoped or limit else {3, 4}):
+            # EventKit assigns 3 to full access (formerly authorized) and 4 to write-only access.
+            if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) != 3:
                 return CalendarListResult((), "denied", connection_scopes.denied(_calendar_denied_copy()))
-            calendars = None
-            if scoped:
-                calendar = store.calendarWithIdentifier_(identifier)
+            store = EventKit.EKEventStore.alloc().init()
+            calendars = None  # EventKit searches all calendars when given nil.
+            if scope is not True:
+                calendar = store.calendarWithIdentifier_(scope)
                 if calendar is None:
                     return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
                 calendars = [calendar]

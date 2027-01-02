@@ -490,12 +490,25 @@ def _write_record(tmp_path, scope):
     record.write_text(json.dumps({"scope": scope}))
 
 
-@pytest.mark.parametrize("safety", ["normal", "architecture"])
-def test_dispatch_safety_path_runs_regular_gates(tmp_path, monkeypatch, capsys, safety):
+@pytest.mark.parametrize(("safety", "canonical"), [
+    ("normal", "normal"), ("safety", "safety"), ("architecture", "safety"),
+])
+def test_dispatch_safety_path_runs_regular_gates(tmp_path, monkeypatch, capsys, safety, canonical):
     gate = _gate()
     reached = _stub_dispatch_gates(gate, monkeypatch)
     _write_record(tmp_path, [SAFETY_FILE])
-    gate.dispatch(_dispatch_args(tmp_path, [SAFETY_FILE], safety))
+    dispatch = gate.dispatch
+
+    def check_safety_and_dispatch(args):
+        assert args.safety == canonical
+        assert gate.is_safety([NORMAL_FILE], safety) is (canonical == "safety")
+        assert gate.is_safety(args.paths, args.safety)
+        dispatch(args)
+
+    monkeypatch.setattr(gate, "dispatch", check_safety_and_dispatch)
+    monkeypatch.setattr(sys, "argv", [str(GATE), "dispatch", "--item", "hea-605", "--paths", SAFETY_FILE,
+                                     "--safety", safety, "--checkout", str(tmp_path), "--check"])
+    assert gate.main() == 0
     assert reached == ["acquire", "preflight"]
     assert "Dispatch gate passed" in capsys.readouterr().out
 
@@ -526,7 +539,7 @@ def _ok_merge_stubs(gate, monkeypatch, tmp_path, files=(NORMAL_FILE,), branch="f
     return calls
 
 
-@pytest.mark.parametrize("safety", ["normal", "architecture"])
+@pytest.mark.parametrize("safety", ["normal", "safety"])
 def test_review_execute_merges_safety_path_with_legacy_marker(tmp_path, monkeypatch, safety):
     gate = _gate()
     head = "a" * 40
@@ -673,3 +686,92 @@ def test_repo_forge_wrapper_passes_no_runner_to_real_forge(tmp_path):
                             capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert "no_runner=1" in result.stdout
+    assert len(result.stderr.splitlines()) == 1
+    assert "Forge warning:" in result.stderr
+    assert ".venv/bin/python is missing" in result.stderr
+    assert "without the docs/flags.md exclusion" in result.stderr
+
+
+def test_repo_forge_wrapper_excludes_generated_flags_from_file_queue(tmp_path):
+    fake_root = tmp_path / "repo"
+    (fake_root / "scripts").mkdir(parents=True)
+    wrapper = fake_root / "scripts" / "forge"
+    shutil.copyfile(WRAPPER, wrapper)
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(sys.executable)
+    package = tmp_path / "packages" / "forge"
+    workflows = package / "workflows"
+    workflows.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (workflows / "__init__.py").touch()
+    (workflows / "file_queue.py").write_text(
+        '_EXCLUDED_FILES = {".test_durations"}\n'
+        'def shared_path(left, right, **kwargs):\n'
+        '    return right if right == left or right.startswith(left + "/") else None\n'
+    )
+    (package / "cli.py").write_text(
+        'import json, os, sys\n'
+        'from forge.workflows import file_queue\n'
+        'def main():\n'
+        '    print(json.dumps({\n'
+        '        "excluded": sorted(file_queue._EXCLUDED_FILES),\n'
+        '        "flags_overlap": file_queue.shared_path("docs", "docs/flags.md"),\n'
+        '        "real_overlap": file_queue.shared_path("src", "src/flags.py", b_actual=True),\n'
+        '        "argv": sys.argv,\n'
+        '        "no_runner": os.environ["FORGE_NO_RUNNER"],\n'
+        '    }))\n'
+        '    return 0\n'
+    )
+    env = {**os.environ, "PYTHONPATH": str(package.parent), "FORGE_NO_RUNNER": "0"}
+    env.pop("HEARTH_FORGE_DISPATCH", None)
+    command = [sys.executable, str(wrapper), "work", "hea-605", "--note=Keep args intact"]
+    refused = subprocess.run(command, cwd=fake_root, env=env, capture_output=True, text=True, timeout=20)
+    assert refused.returncode == 2
+    assert "Refusing native" in refused.stderr
+
+    env["HEARTH_FORGE_DISPATCH"] = "1"
+    allowed = subprocess.run(command, cwd=fake_root, env=env, capture_output=True, text=True, timeout=20)
+    assert allowed.returncode == 0, allowed.stderr
+    assert allowed.stderr == ""
+    assert json.loads(allowed.stdout) == {
+        "excluded": [".test_durations", "docs/flags.md"],
+        "flags_overlap": None,
+        "real_overlap": "src/flags.py",
+        "argv": command[1:],
+        "no_runner": "1",
+    }
+
+
+@pytest.mark.parametrize("missing", [
+    ("_EXCLUDED_FILES",), ("shared_path",), ("_EXCLUDED_FILES", "shared_path"),
+])
+def test_repo_forge_wrapper_warns_when_file_queue_attributes_are_missing(tmp_path, missing):
+    fake_root = tmp_path / "repo"
+    wrapper = fake_root / "scripts" / "forge"
+    wrapper.parent.mkdir(parents=True)
+    shutil.copyfile(WRAPPER, wrapper)
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(sys.executable)
+    package = tmp_path / "packages" / "forge"
+    workflows = package / "workflows"
+    workflows.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (workflows / "__init__.py").touch()
+    attributes = {
+        "_EXCLUDED_FILES": "_EXCLUDED_FILES = set()\n",
+        "shared_path": "def shared_path(a, b, **kwargs):\n    return None\n",
+    }
+    (workflows / "file_queue.py").write_text(
+        "".join(source for name, source in attributes.items() if name not in missing)
+    )
+    (package / "cli.py").write_text('def main():\n    print("Forge CLI ran")\n    return 0\n')
+
+    env = {**os.environ, "PYTHONPATH": str(package.parent)}
+    result = subprocess.run([sys.executable, str(wrapper), "next"], cwd=fake_root, env=env,
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Forge CLI ran\n"
+    assert len(result.stderr.splitlines()) == 1
+    assert f"Forge warning: file_queue is missing {', '.join(missing)}." in result.stderr

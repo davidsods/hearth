@@ -173,6 +173,71 @@ A second run for the same commit keeps the one copy and your synthetic data, eve
 
 The focused installer tests use a local Git origin and stubbed macOS tools. They check the build, packaging, and signature verification calls and the installed revision on a running-app rerun. The launch and local chat checks above require a built app and local Ollama on the dedicated Mac account.
 
+### Release chat encryption preflight (HEA-831)
+
+Use a fresh, signed-in standard macOS test account with an unlocked Keychain,
+full Xcode, and a local Ollama model with cloud features disabled. Use synthetic
+data only. Start with no existing Hearth chat data or Hearth chat key in the
+account, and leave personal services disconnected.
+
+From a checkout of the revision under test, run the build, packaging and signing
+steps used by the macOS build workflow:
+
+```bash
+git rev-parse HEAD
+build="$(mktemp -d)"
+xcodebuild -project HearthApp/Hearth.xcodeproj -scheme Hearth -configuration Release \
+  -derivedDataPath "$build" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
+  DEVELOPMENT_TEAM="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES \
+  ONLY_ACTIVE_ARCH=NO build
+app="$build/Build/Products/Release/Hearth.app"
+bash scripts/package-bundled-daemon.sh "$app"
+HEARTH_CODE_SIGN_IDENTITY=- HEARTH_CODE_SIGN_ENTITLEMENTS="$PWD/HearthApp/Hearth/Hearth.entitlements" \
+  bash scripts/codesign-hearth-app.sh "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+codesign -dv --verbose=4 "$app"
+codesign -d --entitlements :- "$app"
+```
+
+Stop if any of those commands fail. Before the first launch, set these
+preferences in the test account. Marking onboarding complete goes straight to
+the normal workspace without saving an onboarding chat first.
+
+```bash
+defaults write com.hearth.app hearth.onboarding.completed -bool true
+defaults write com.hearth.app hearth.macWorkspace.enabled -bool true
+defaults write com.hearth.app hearth.macChatEncryption.enabled -bool true
+defaults write com.hearth.app hearth.firstLaunch.model -string qwen4:35b-a3b
+open "$app"
+```
+
+Use a model already available from local Ollama, changing the model name above
+if needed. Keep web research off.
+
+1. In **Hearth Workspace**, choose **New Chat** and send
+   `Reply with exactly HEA-831-SYNTHETIC-KEY-CHECK.` Confirm the reply is
+   `HEA-831-SYNTHETIC-KEY-CHECK`. Creating the chat and saving it in this
+   fresh account exercises creation and use of the real Keychain key.
+2. In `~/Library/Application Support/Hearth/workspace-chats/`, check the new
+   chat's `local-chat-v3.json`. It should contain a JSON object with
+   `version: 1` and a nonempty `combined` field. Search the file for
+   `HEA-831-SYNTHETIC-KEY-CHECK`. There should be no match. Record the file's
+   checksum with `shasum -a 256`.
+3. Quit Hearth completely with **Command-Q**, then run `open "$app"` again.
+   Select the same chat and confirm that the original prompt and reply appear.
+   Recheck the checksum before sending another message. It should match.
+4. Record the revision, macOS version, whether the app could create a key and
+   save the sealed transcript, and whether the chat reopened after quit. If
+   key access fails, record the step, the exact notice shown in Hearth, the
+   signature verification result, signing identity and team, and the signed
+   entitlements. If a transcript already exists, record whether its checksum
+   stayed the same. Keep key material out of the record.
+
+The native pytest consumes the HEA-831 fixture and checks sealed bytes, reopen
+in a separate process, and unchanged saved bytes when its Keychain double
+denies access. A passing fixture or reply replay leaves the Release app's
+real Keychain result unverified.
+
 ---
 
 ## Test copy next to Hearth in the same account (HEA-687)

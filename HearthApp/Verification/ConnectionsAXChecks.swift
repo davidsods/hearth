@@ -10,6 +10,7 @@ struct ConnectionsAXChecks {
         let files: Files?
         let calendarEmail: CalendarEmail?
         let defaultRows: DefaultRows?
+        let workspaceLabels: Bool?
 
         struct DefaultRows: Decodable {
             let wholeServiceFlag, personalSourcesFlag: String
@@ -48,38 +49,6 @@ struct ConnectionsAXChecks {
         app.run()
     }
 
-    // Ask AX for this process only. Leave the main thread free to service the request.
-    nonisolated static func inspect() -> [String] {
-        var texts: [String] = []
-        func visit(_ element: AXUIElement) {
-            func attribute(_ name: String) -> CFTypeRef? {
-                var value: CFTypeRef?
-                AXUIElementCopyAttributeValue(element, name as CFString, &value)
-                return value
-            }
-            let role = attribute("AXRole") as? String
-            let label = attribute("AXDescription") as? String ?? ""
-            if role == "AXStaticText" {
-                let value = attribute("AXValue") as? String ?? ""
-                texts.append(label + "=" + value)
-            }
-            if role == "AXButton" || role == "AXLink" {
-                let actions = { () -> CFArray? in
-                    var names: CFArray?
-                    AXUIElementCopyActionNames(element, &names)
-                    return names
-                }() as? [String] ?? []
-                texts.append("\(role!):" + (label.isEmpty ? attribute("AXTitle") as? String ?? "" : label) +
-                             (actions.contains("AXPress") ? "" : " (no press)"))
-            }
-            for child in attribute("AXChildren") as? [AXUIElement] ?? [] {
-                visit(child)
-            }
-        }
-        visit(AXUIElementCreateApplication(getpid()))
-        return texts
-    }
-
     // Press a native button by its VoiceOver label through AppKit's accessibility action, as VoiceOver and keyboard users do.
     // SwiftUI's nodes only implement the informal accessibility methods, so read them by name.
     static func press(_ label: String, role: NSAccessibility.Role = .button, in node: NSObject) -> Bool {
@@ -103,11 +72,8 @@ struct ConnectionsAXChecks {
     static func verify() async throws {
         DaemonManager.launchctlRunner = NoService()
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
-        if fixture.engineRecovery != nil || fixture.files != nil || fixture.personalSources != nil ||
-            fixture.calendarEmail != nil || fixture.defaultRows != nil {
-            // Materialize SwiftUI's accessibility nodes without a round trip through the AX server.
-            NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
-        }
+        // Materialize SwiftUI's accessibility nodes without a round trip through the AX server.
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         // Connect phases are separate launches that share one support folder.
         let phase = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "first"
@@ -169,25 +135,12 @@ struct ConnectionsAXChecks {
             view.layoutSubtreeIfNeeded()
         }
         try await settle()
-        func buttons(_ node: NSView) -> [NSButton] {
-            if let button = node as? NSButton { return [button] }
-            return node.subviews.flatMap { buttons($0) }
-        }
-        let names = ["Calendar", "Email", "Files", "Notifications"]
-        func check(_ statuses: [String]) async {
-            let texts = await Task.detached { inspect() }.value
-            let rows = texts.filter { text in names.contains { text.hasPrefix($0 + "=") } }
-            let expected = zip(names, statuses).map { $0 + "=" + $1 }
-            precondition(rows == expected, "Unexpected AX rows: \(texts)")
-            print("AX rows", rows)
-        }
         func navigate(connections: Bool) async throws {
-            // The release fixture has New Chat, one seeded chat, and Connections in the rail.
-            // The sidebar header also has a narrow icon button; the rail rows are the wide ones.
-            let rail = buttons(view).filter { let frame = $0.convert($0.bounds, to: nil); return frame.maxX < 206 && frame.width > 100 }
-            precondition(rail.count == 3)
+            // Use the seeded chat and Connections labels so other sidebar rows cannot change the target.
+            guard let chat = store.activeChats.first else { preconditionFailure("Missing seeded chat") }
+            let label = connections ? "Connections" : chat.title
             reads.removeAll()
-            rail[connections ? 2 : 1].performClick(nil)
+            precondition(press(label, in: view), "Cannot navigate to \(label)")
             try await settle()
         }
         func attribute(_ name: String, of node: NSObject) -> Any? {
@@ -207,13 +160,74 @@ struct ConnectionsAXChecks {
                 lines.append(label + "=" + text)
             } else if let role {
                 let title = attribute("accessibilityTitle", of: node) as? String ?? ""
-                let cannotPress = (role == "AXButton" || role == "AXLink") &&
-                    (!node.responds(to: NSSelectorFromString("accessibilityPerformPress")) ||
-                     (node.responds(to: NSSelectorFromString("isAccessibilityEnabled")) &&
-                      node.value(forKey: "accessibilityEnabled") as? Bool == false))
-                lines.append(role + ":" + (label.isEmpty ? title : label) + (cannotPress ? " (no press)" : ""))
+                let name = label.isEmpty ? title : label
+                let isAction = role == "AXButton" || role == "AXLink"
+                // AppKit includes unnamed scrollbar parts that are outside the action checks.
+                if !isAction || !name.isEmpty {
+                    let cannotPress = isAction &&
+                        (!node.responds(to: NSSelectorFromString("accessibilityPerformPress")) ||
+                         (node.responds(to: NSSelectorFromString("isAccessibilityEnabled")) &&
+                          node.value(forKey: "accessibilityEnabled") as? Bool == false))
+                    lines.append(role + ":" + name + (cannotPress ? " (no press)" : ""))
+                }
             }
             return lines + children.flatMap(accessibilityText)
+        }
+
+        let names = ["Calendar", "Email", "Files", "Notifications"]
+        func check(_ statuses: [String]) {
+            let texts = accessibilityText(view)
+            let rows = texts.filter { text in names.contains { text.hasPrefix($0 + "=") } }
+            let expected = zip(names, statuses).map { $0 + "=" + $1 }
+            precondition(rows == expected, "Unexpected AX rows: \(texts)")
+            print("AX rows", rows)
+        }
+
+        if fixture.workspaceLabels == true {
+            func waitFor(_ description: String, _ condition: () -> Bool) async {
+                let deadline = ContinuousClock.now + .seconds(5)
+                while ContinuousClock.now < deadline {
+                    view.layoutSubtreeIfNeeded()
+                    if condition() { return }
+                    await Task.yield()
+                }
+                preconditionFailure("Missing \(description). AX tree: \(accessibilityText(view))")
+            }
+
+            let composerContentType = NSTextContentType(rawValue: "hearth.chatMessage")
+            func composer(in container: NSView) -> NSTextField? {
+                if let field = container as? NSTextField, field.contentType == composerContentType { return field }
+                return container.subviews.lazy.compactMap { composer(in: $0) }.first
+            }
+
+            await waitFor("native composer") { composer(in: view) != nil }
+            let field = composer(in: view)!
+            precondition(field.accessibilityLabel() == "Message Hearth",
+                         "Expected composer AXDescription Message Hearth, got \(field.accessibilityLabel() ?? "(none)")")
+            let help = "Shift-Return adds a new line. Return sends the message."
+            precondition(field.accessibilityHelp() == help, "Missing composer keyboard help")
+
+            try await navigate(connections: true)
+            let reviews = [
+                ("Review Privacy & Security", "x-apple.systempreferences:com.apple.preference.security"),
+                ("Review Notifications", "x-apple.systempreferences:com.apple.Notifications-Settings.extension"),
+            ]
+            for (label, destination) in reviews {
+                await waitFor(label) { find(label, role: .link, in: view) != nil }
+                let link = find(label, role: .link, in: view)!
+                precondition(link.responds(to: NSSelectorFromString("accessibilityPerformPress")),
+                             "Missing AXPress for \(label)")
+                let count = opened.count
+                precondition(press(label, role: .link, in: view))
+                await waitFor("URL activation for \(label)") { opened.count > count }
+                precondition(opened.dropFirst(count).map(\.absoluteString) == [destination],
+                             "Unexpected URL activation for \(label): \(opened)")
+            }
+            try await navigate(connections: false)
+            await waitFor("composer after returning to chat") {
+                composer(in: view)?.accessibilityLabel() == "Message Hearth"
+            }
+            return
         }
 
         if let recovery = fixture.engineRecovery {
@@ -662,12 +676,11 @@ struct ConnectionsAXChecks {
                 try JSONEncoder().encode([pid, data.appendingPathComponent("fictional.sqlite").path])
                     .write(to: data.appendingPathComponent("connection-scopes-runtime.json"), options: .atomic)
             }
-            func texts() async -> [String] { await Task.detached { inspect() }.value }
             func expect(_ what: String, _ wanted: [String] = [], absent: [String] = []) async throws {
                 var seen: [String] = []
                 for _ in 0..<12 {
                     try await settle()
-                    seen = await texts()
+                    seen = accessibilityText(view)
                     if wanted.allSatisfy({ w in seen.contains { $0.contains(w) } }) &&
                         absent.allSatisfy({ a in !seen.contains { $0.contains(a) } }) { print("AX ok", what); return }
                 }
@@ -812,7 +825,7 @@ struct ConnectionsAXChecks {
             try await expect("lost access", ["Hearth’s engine is running and is still checking your saved access choices.", "AXButton:Retry"],
                              absent: ["Notifications=" + on, "Notifications=" + off])
             // Exact button labels: "AXButton:Connect" is a prefix of the sidebar "AXButton:Connections".
-            let lost = await texts()
+            let lost = accessibilityText(view)
             precondition(!lost.contains(connectButton) && !lost.contains("AXButton:Connect") &&
                          !lost.contains(connectButton + " (no press)") && !lost.contains("AXButton:Connect (no press)"),
                          "lost access still offers Connect: \(lost)")
@@ -824,7 +837,7 @@ struct ConnectionsAXChecks {
             try await expect("recovered", ["Notifications=" + off, connectButton])
             let before = requests.count
             try await press()
-            let after = await texts()
+            let after = accessibilityText(view)
             precondition(requests.count == before + 1, "Connect did not request the first-time grant")
             precondition(after.contains("Notifications=" + on) && !after.contains(connectButton) && saved(),
                          "First render after grant was not Connected: \(after)")
@@ -946,9 +959,9 @@ struct ConnectionsAXChecks {
         if let fallback = fixture.fallback {
             simulated = [.calendar: .denied, .email: .connected, .files: .failed]
             try await navigate(connections: true)
-            await check(fallback)
+            check(fallback)
             precondition(reads == FirstLaunchConnection.allCases)
-            let text = await Task.detached { inspect() }.value.joined(separator: " ")
+            let text = accessibilityText(view).joined(separator: " ")
             precondition(text.contains("Hearth’s engine isn’t running.") && text.contains("AXButton:Retry"))
             precondition(!text.contains("macOS grants full Calendar access") && !text.contains("=Connected"))
 
@@ -974,59 +987,59 @@ struct ConnectionsAXChecks {
             func expectControls(_ visible: Bool) async throws {
                 for _ in 0..<12 {
                     try await settle()
-                    let pane = await Task.detached { inspect() }.value.joined(separator: " ")
+                    let pane = accessibilityText(view).joined(separator: " ")
                     if pane.contains("macOS grants full Calendar access") == visible &&
                         pane.contains("Hearth’s engine is running and is still checking your saved access choices.") != visible { return }
                 }
-                let texts = await Task.detached { inspect() }.value
+                let texts = accessibilityText(view)
                 preconditionFailure("Expected managed controls \(visible), saw \(texts)")
             }
             try writeMarker("0")
             try await navigate(connections: true)
             try await expectControls(false)
-            await check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
+            check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
             try writeMarker(String(getpid()))
             let verified = await DaemonManager.shared.connectionScopeDatabase()
             precondition(verified == data.appendingPathComponent("fictional.sqlite").path, "Expected verified fake marker")
             try await expectControls(true)
             try writeMarker("0")
             try await expectControls(false)
-            await check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
+            check(["Access denied", "Access denied", "Unconfirmed", "Unconfirmed"])
             print("HEA-567 unavailable, stale, verified and lost marker checks passed")
             return
         }
         let pending = Array(repeating: "Unconfirmed", count: 4)
         for _ in 0..<2 {
             try await navigate(connections: true)
-            await check(pending)
+            check(pending)
             precondition(reads == FirstLaunchConnection.allCases)
             try await navigate(connections: false)
-            await check([])
+            check([])
             precondition(reads.isEmpty)
         }
         simulated = [.calendar: .connected, .email: .denied, .notifications: .failed]
         pauseEmail = true
         try await navigate(connections: true)
         precondition(resumeEmail != nil)
-        await check(["Mac permission granted", "Checking…", "Checking…", "Checking…"])
+        check(["Mac permission granted", "Checking…", "Checking…", "Checking…"])
         pauseEmail = false
         resumeEmail?.resume()
         try await settle()
         guard let mixed = fixture.mixed else { preconditionFailure("Missing expected AX rows") }
-        await check(mixed)
+        check(mixed)
         precondition(reads == FirstLaunchConnection.allCases)
 
         try await navigate(connections: false)
         simulated[.email] = .connected
         try await navigate(connections: true)
-        await check(["Mac permission granted", "Mail automation allowed", "Unconfirmed", "Check failed"])
+        check(["Mac permission granted", "Mail automation allowed", "Unconfirmed", "Check failed"])
         precondition(reads == FirstLaunchConnection.allCases)
 
         try await navigate(connections: false)
         simulated[.files] = .connected
         simulated[.notifications] = .connected
         try await navigate(connections: true)
-        await check(["Mac permission granted", "Mail automation allowed", "Setup folder readable", "Mac permission granted"])
+        check(["Mac permission granted", "Mail automation allowed", "Setup folder readable", "Mac permission granted"])
         precondition(reads == FirstLaunchConnection.allCases)
     }
 }

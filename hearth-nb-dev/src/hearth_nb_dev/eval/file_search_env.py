@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
+
+from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
 
 class _EvalWorkDir(Protocol):
@@ -109,19 +112,38 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
     )
     if compare_defaulted:
         os.environ[compare_key] = "1"
-    # When no data dir is set (the default is the checkout's ./data, which may be read-only),
-    # stage local-file copies in the throwaway eval work dir. A caller-set data dir is kept,
-    # so traces and documents stay where the caller looks for them.
+    # Keep the selection and attached copies in the throwaway eval work dir.
     data_defaulted = (
         work_dir is not None
         and fixture_root is not None
         and os.environ.get(roots_key) == fixture_root
-        and file_read_on
         and not (prev_data or "").strip()
     )
     if data_defaulted:
         os.environ[data_key] = str(Path(work_dir).resolve())
+    created_selection = None
     try:
+        metadata = injection_case_metadata() or {}
+        if (
+            work_dir is not None
+            and fixture_root is not None
+            and os.environ.get(roots_key) == fixture_root
+            and os.environ.get(data_key)
+            and Path(os.environ[data_key]).resolve() == work_dir.resolve()
+            and metadata.get("nb_file_search_fixture_connected") is not False
+        ):
+            root = Path(fixture_root).resolve()
+            info = root.stat()
+            selection = work_dir / "connection-scopes.json"
+            try:
+                with selection.open("x", encoding="utf-8") as stream:
+                    created_selection = selection
+                    json.dump(
+                        {"folders": [{"path": str(root), "device": info.st_dev, "inode": info.st_ino}]},
+                        stream,
+                    )
+            except FileExistsError:
+                pass
         yield
     finally:
         if compare_defaulted:
@@ -149,3 +171,5 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
                 os.environ.pop(doc_key, None)
             else:
                 os.environ[doc_key] = prev_doc
+        if created_selection is not None:
+            created_selection.unlink(missing_ok=True)

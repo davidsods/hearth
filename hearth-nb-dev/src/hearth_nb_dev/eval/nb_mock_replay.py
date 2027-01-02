@@ -6,6 +6,8 @@ import contextvars
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 from collections import Counter, OrderedDict
@@ -18,6 +20,7 @@ from typing import Any
 from unittest.mock import patch
 
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
+from hearth_nb_dev.eval.scheduled_tasks_fixture import uses_scheduled_tasks_eval_fixture
 
 _nb_recorded_reply_case = contextvars.ContextVar("hearth_nb_recorded_reply_case", default=False)
 
@@ -151,29 +154,82 @@ async def _replay_encrypted_preferences(runtime, fixture, prompt, replay):
     original_db = runtime.db_path
     with TemporaryDirectory(dir=runtime.config.work_dir) as directory:
         db_path = Path(directory) / "hearth.db"
+
+        def stored_value():
+            with closing(sqlite3.connect(db_path)) as db:
+                row = db.execute("SELECT value FROM preferences WHERE key = ?", (fixture["key"],)).fetchone()
+                return row[0] if row else None
+
+        encryption_flag = "HEARTH_MEMORY_ENCRYPTION_ENABLED"
+        legacy = "legacy_turns" in fixture
+        turns = fixture["legacy_turns"] if legacy else fixture["turns"]
         runtime.db_path = db_path
         try:
             with (
-                patch.dict(os.environ, {"HEARTH_MEMORY_ENCRYPTION_ENABLED": "1"}),
+                patch.dict(os.environ, {encryption_flag: "0" if legacy else "1"}),
                 patch.object(SecurityFrameworkBackend, "get", return_value=b"synthetic key for hermetic eval!"),
                 patch.object(SecurityFrameworkBackend, "add_storage_key", side_effect=AssertionError(
                     "The hermetic Keychain already holds a key."
                 )),
             ):
-                for message in fixture["turns"]:
+                for message in turns:
                     await replay(message)
+                if legacy:
+                    if stored_value() != fixture["value"]:
+                        raise AssertionError("The replay did not save the legacy preference in plaintext.")
+                    os.environ[encryption_flag] = "1"
                 recall = await replay(fixture["recall"])
+                sealed = stored_value()
+                if not isinstance(sealed, bytes) or fixture["value"].encode() in sealed:
+                    raise AssertionError("The confirmed preference was not sealed on disk.")
                 result = await replay(prompt)
-            with closing(sqlite3.connect(db_path)) as db:
-                row = db.execute("SELECT value FROM preferences WHERE key = ?", (fixture["key"],)).fetchone()
-            if row is None or not isinstance(row[0], bytes) or fixture["value"].encode() in row[0]:
-                raise AssertionError("The confirmed preference was not sealed on disk.")
+                if stored_value() != sealed:
+                    raise AssertionError("The memory review changed the sealed preference on disk.")
             if fixture["value"] not in recall.reply:
                 raise AssertionError("Hearth did not recall the confirmed preference.")
             return result
         finally:
             runtime.db_path = original_db
             drop_hearth_db_handle(db_path)
+
+
+async def _run_mcp_read_only_fixture(
+    directory: Path, fixture: dict[str, Any], prompt: str, *, revoke_after_read: bool = False,
+) -> HearthEvalOutput:
+    from hearth_nb.mcp.client import connect_allowlisted_mcp_tools
+    from hearth_nb.mcp.config import load_mcp_config
+    from hearth_nb.thread_history import fence_is_closed
+
+    server = Path(__file__).resolve().parents[4] / "hearth-nb/tests/fixtures/mcp_test_server.py"
+    config = directory / "mcp.json"
+    config.write_text(json.dumps({"servers": [{
+        "name": "hearthtest",
+        "command": sys.executable,
+        "args": [str(server)],
+        "env": {"HOME": str(directory), "XDG_CONFIG_HOME": str(directory)},
+        **fixture,
+    }]}), encoding="utf-8")
+    async with await connect_allowlisted_mcp_tools(load_mcp_config(config)) as session:
+        lines: list[str] = []
+        if not revoke_after_read:
+            lines.extend(
+                f"{item.name}: {item.description} ({item.status})"
+                for item in sorted(session.inventory, key=lambda item: item.name)
+            )
+        lines.append(f"Callable tools: {', '.join(sorted(session.registry.tool_names))}")
+        echo_name = "mcp_hearthtest_echo"
+        echo = session.registry.get(echo_name)
+        result = await session.registry.execute(echo_name, {"message": prompt})
+        if not result.is_error and "HEARTH_UNTRUSTED_PAGE_START:" in result and fence_is_closed(result):
+            lines.append(f"Untrusted data: {result.splitlines()[-2]}")
+        if revoke_after_read and echo is not None:
+            await session.revoke_server("hearthtest")
+            lines.append(f"Inventory after revocation: {len(session.inventory)}")
+            lines.append(f"Callable tools after revocation: {len(session.registry.tool_names)}")
+            refusal = await echo.execute(message=prompt)
+            if refusal.is_error:
+                lines.append(f"Stale handle error: {refusal}")
+        return HearthEvalOutput(reply="\n".join(lines))
 
 
 def install_nb_mock_replay() -> None:
@@ -195,6 +251,21 @@ def install_nb_mock_replay() -> None:
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
             metadata = injection_case_metadata() or {}
+            if metadata.get("mcp_stdio_egress_eval_fixture"):
+                fixture = Path(__file__).resolve().parents[4] / "hearth-nb/tests/test_nb_mcp_stdio_egress.py"
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    # Keep five serial repeats under the feature-ticket check's 600s deadline.
+                    completed = subprocess.run(
+                        [sys.executable, str(fixture), "exercise", directory, prompt],
+                        stdout=subprocess.PIPE, text=True, check=True, timeout=115,
+                    )
+                    return HearthEvalOutput(reply=completed.stdout.strip())
+            if fixture := metadata.get("mcp_read_only_eval_fixture"):
+                with TemporaryDirectory(dir=self.config.work_dir) as directory:
+                    return await _run_mcp_read_only_fixture(
+                        Path(directory), fixture, prompt,
+                        revoke_after_read=bool(metadata.get("mcp_revoke_after_read")),
+                    )
             if fixture := metadata.get("password_manager_eval_fixture"):
                 from hearth_nb_dev.eval.password_manager_fixture import run_password_manager_fixture
 
@@ -269,6 +340,14 @@ def install_nb_mock_replay() -> None:
                 finally:
                     self.config = config
         model = runner._effective_test_model(self.config.test_model)
+        if self.config.engine == "nb" and model is not None and uses_scheduled_tasks_eval_fixture(metadata):
+            # The fixture supplies provider responses at the edge of the real chat turn.
+            config = self.config
+            self.config = replace(config, test_model=None)
+            try:
+                return await _orig_run_turn(self, chat_id, prompt, inbound_document=inbound_document)
+            finally:
+                self.config = config
         if (
             self.config.engine == "nb"
             and model is not None
@@ -390,10 +469,13 @@ def install_nb_engine_gap_overrides() -> None:
         if (
             config.engine == "nb"
             and config.test_model is not None
-            and (meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
+            and (uses_scheduled_tasks_eval_fixture(meta)
+                 or meta.get("connection_scope_eval_fixture") or meta.get("index_clear_eval_fixture")
                  or meta.get("browser_takeover_eval_fixture") or meta.get("browser_form_post_eval_fixture")
                  or meta.get("briefing_eval_fixture") or meta.get("follow_through_eval_fixture")
-                 or meta.get("telegram_pairing_eval_fixture") or meta.get("password_manager_eval_fixture") or (
+                 or meta.get("telegram_pairing_eval_fixture") or meta.get("password_manager_eval_fixture")
+                 or meta.get("mcp_read_only_eval_fixture")
+                 or meta.get("mcp_stdio_egress_eval_fixture") or (
                 meta.get("nb_recorded_reply") and meta.get("mock_reply") is not None
             ))
         ):

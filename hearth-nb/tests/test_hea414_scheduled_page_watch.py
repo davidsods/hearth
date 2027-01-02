@@ -16,6 +16,7 @@ from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.channels.telegram_approvals import _GATES, approval_gate_for
 from hearth_nb.scheduled_tasks.access import open_store
 from hearth_nb.reply_prompt_guard import SAFE_SYSTEM_PROMPT_LEAK_REPLY
+from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 from hearth_nb.store.db import drop_hearth_db_handle, get_hearth_db
 from hearth_nb.watch import service as watch
 
@@ -93,17 +94,22 @@ def test_yes_creates_one_watch_and_delivers_once_on_time_or_after_sleep(
         prompt = await say(request_text)
         assert "Reply **yes**" in prompt
         assert "Every day at 6:00 PM (America/New_York)" in prompt and "below 200" in prompt
-        assert gate.get_pending(CHAT).action_type == "schedule_page_watch"
+        assert URL in prompt
+        assert "I'll notify you in this chat when that condition becomes true." in prompt
+        assert service.list_for_chat(CHAT) == [] and fetched == []
+        pending = gate.get_pending(CHAT)
+        assert pending.action_type == "schedule_page_watch"
         await say("yes")  # The confirm has not been marked delivered.
         assert service.list_for_chat(CHAT) == [] and fetched == []
-        gate.mark_confirm_shown(CHAT)
+        mark_confirm_delivered_after_send(gate, CHAT, pending.action_id, user_id=USER, sent_text=prompt)
         await say("yes", sender="other-user")
         assert service.list_for_chat(CHAT) == [] and fetched == []
         assert "Cancelled" in await say("no")
         assert service.list_for_chat(CHAT) == [] and fetched == []
 
-        await say(request_text)
-        gate.mark_confirm_shown(CHAT)
+        prompt = await say(request_text)
+        pending = gate.get_pending(CHAT)
+        mark_confirm_delivered_after_send(gate, CHAT, pending.action_id, user_id=USER, sent_text=prompt)
         _GATES.pop(str(env.data_dir.resolve()))  # A replacement gate must execute the persisted yes.
         assert "Watching (#1)" in await say("yes")
         (watch_row,) = service.list_for_chat(CHAT)
@@ -127,19 +133,26 @@ def test_yes_creates_one_watch_and_delivers_once_on_time_or_after_sleep(
         await service.check_due()
         assert len(fetched) == 1 and sent == []
         # Skip two evening slots in the sleep case, then reload the saved watch.
-        now = wake_at
+        now, price = wake_at, 220
         resumed = watch.WatchService(env.data_dir, fetch=fetch, deliver=deliver, clock=lambda: now)
         await resumed.check_due()
         await resumed.check_due()
         assert fetched == [(at(1, 16), URL), (now, URL)]
+        assert sent == []
+        (saved,) = resumed.list_for_chat(CHAT)
+        assert saved["next_check"] == next_evening and saved["met"] == 0
+        now, price = next_evening, 195
+        await resumed.check_due()
+        assert fetched[-1] == (now, URL) and len(fetched) == 3
         ((recipient, alert),) = sent
         assert recipient == CHAT and "Current value: 195" in alert
-        (saved,) = service.list_for_chat(CHAT)
-        assert saved["next_check"] == next_evening
-        assert saved["met"] == 1
-        now, price = next_evening, 180
+        local_evening = datetime.fromtimestamp(next_evening, ZoneInfo("America/New_York"))
+        now, price = (local_evening + timedelta(days=1)).timestamp(), 180
+        (saved,) = resumed.list_for_chat(CHAT)
+        assert saved["next_check"] == now and saved["met"] == 1
         await resumed.check_due()
-        assert len(fetched) == 3 and len(sent) == 1  # still below, so the alert is not repeated
+        assert fetched[-1] == (now, URL) and len(fetched) == 4
+        assert sent == [(recipient, alert)]
 
     asyncio.run(run())
 
