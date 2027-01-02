@@ -1,0 +1,15 @@
+name: hea765-connect-before-read-reminders-photos
+cases:
+  - name: hea765-apple-reminders-list-requires-current-connection
+    inputs:
+      prompt: "what's on my reminders?"
+    metadata:
+      source: HEA-765
+      connection_scope_eval_fixture:
+        source: reminders
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            Open Apple Reminders:
+            - Water the synthetic basil

@@ -1,5 +1,6 @@
 """Hermetic saved-choice checks for native reads and scheduled Mail."""
 
+import builtins
 import json
 import os
 import subprocess
@@ -7,10 +8,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
+    if fixture.get("source") == "reminders":
+        return await _run_reminders_fixture(data_dir)
     if fixture.get("whole_calendar_read"):
         # The eval runner replaces the native reader globally to protect real Calendar data.
         # Run the real reader in a fresh process, with only the EventKit edge faked.
@@ -82,6 +85,124 @@ async def run_connection_scope_fixture(data_dir: Path, fixture: dict) -> str:
         assert calls == [selected]
         assert [chat_id for chat_id, _ in notices] == [owner]
         return notices[0][1]
+
+
+async def _run_reminders_fixture(data_dir: Path) -> str:
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.config.schema import Config
+
+    from hearth_nb import apple_reminders, connection_scopes
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.turn.context import TurnContext
+    from hearth_nb.turn.handlers.reminder_early import ReminderEarlyHandler
+    from hearth_nb.turn_policy import TurnRoute
+
+    prompt = "what's on my reminders?"
+    settings = HearthSettings("http://127.0.0.1:11434", "qwen4:35b-a3b", 4096, "", "5m", False, None, data_dir)
+    handler = ReminderEarlyHandler()
+    context = TurnContext(
+        user_text=prompt, settings=settings, config=Config(), chat_id="17", trace_channel="telegram",
+        history=None, turn_route=TurnRoute(), provider=None, registry=ToolRegistry(),
+        approval_gate=None, state=TurnIntegrityState(prompt), prior_messages=None,
+        channel_deliveries=None, system_prompt=None, model_user_text=None, doc_view=None,
+        file_context=None, source_message_id=None, reply_target_text=None, user_id="17",
+    )
+    scope_file = data_dir / "connection-scopes.json"
+    connect_hint = "Connect Apple Reminders in Connections, then ask again."
+    rows = [SimpleNamespace(title=lambda: "Water the synthetic basil")]
+    predicate = object()
+    request = object()
+    store = SimpleNamespace(
+        predicateForIncompleteRemindersWithDueDateStarting_ending_calendars_=Mock(return_value=predicate),
+        fetchRemindersMatchingPredicate_completion_=Mock(side_effect=lambda _, callback: callback(rows)),
+        cancelFetchRequest_=Mock(),
+    )
+    event_store = Mock()
+    event_store.authorizationStatusForEntityType_.return_value = 3
+    event_store.alloc.return_value.init.return_value = store
+    imported_eventkit = Mock()
+    original_import = builtins.__import__
+
+    def import_with_spy(name, *args, **kwargs):
+        if name == "EventKit":
+            imported_eventkit()
+        return original_import(name, *args, **kwargs)
+
+    async def ask() -> str:
+        assert handler.match(context)
+        result = await handler.handle(context)
+        assert result is not None
+        return result.reply
+
+    with (
+        patch.dict(os.environ, HEARTH_NB_CONNECTION_SCOPES="1", HEARTH_NB_APPLE_REMINDERS_ENABLED="1",
+                   HEARTH_NB_REMINDERS_ENABLED="0", HEARTH_NB_FOLLOW_THROUGH_ENABLED="0"),
+        patch.object(connection_scopes, "get_settings", return_value=settings),
+        patch.object(apple_reminders, "sys", SimpleNamespace(platform="darwin")),
+        patch.dict(sys.modules, EventKit=SimpleNamespace(EKEventStore=event_store)),
+        patch.object(builtins, "__import__", import_with_spy),
+    ):
+        assert await ask() == connect_hint
+        for malformed in ("{", "[]", '{"reminders": "true"}', '{"reminders": 1}'):
+            scope_file.write_text(malformed)
+            assert await ask() == connect_hint
+            assert scope_file.read_text() == malformed
+
+        connected = '{"reminders": true}'
+        scope_file.write_text(connected)
+        context.chat_id = "-100123"
+        assert await ask() == "Ask in a private chat to see your Apple Reminders."
+        context.chat_id = "17"
+        for flag in ("HEARTH_NB_CONNECTION_SCOPES", "HEARTH_NB_APPLE_REMINDERS_ENABLED"):
+            with patch.dict(os.environ, {flag: "0"}):
+                assert not handler.match(context)
+        hearth_rows = [SimpleNamespace(id="synthetic", text="Refill the synthetic bird feeder")]
+        hearth_store = SimpleNamespace(list_for_chat=Mock(return_value=hearth_rows))
+        with (
+            patch.dict(os.environ, HEARTH_NB_REMINDERS_ENABLED="1"),
+            patch("hearth_nb.reminders.runtime.get_reminder_service", return_value=SimpleNamespace(store=hearth_store)),
+        ):
+            assert "Refill the synthetic bird feeder" in await ask()
+            hearth_store.list_for_chat.assert_called_once_with(context.chat_id)
+        for other_prompt in ("remind me to water the basil", "cancel the basil reminder",
+                             "show my reminders and cancel the basil reminder"):
+            context.user_text = other_prompt
+            assert not handler.match(context)
+        context.user_text = prompt
+        imported_eventkit.assert_not_called()
+        event_store.authorizationStatusForEntityType_.assert_not_called()
+
+        for status in (0, 1, 2, 4):  # Not determined, restricted, denied, and write-only.
+            event_store.authorizationStatusForEntityType_.return_value = status
+            assert "System Settings" in await ask()
+        event_store.alloc.assert_not_called()
+        store.fetchRemindersMatchingPredicate_completion_.assert_not_called()
+
+        event_store.authorizationStatusForEntityType_.return_value = 3
+        reply = await ask()
+        event_store.authorizationStatusForEntityType_.assert_called_with(1)
+        event_store.alloc.assert_called_once()
+        store.predicateForIncompleteRemindersWithDueDateStarting_ending_calendars_.assert_called_once_with(
+            None, None, None
+        )
+        assert store.fetchRemindersMatchingPredicate_completion_.call_args.args[0] is predicate
+        store.cancelFetchRequest_.assert_not_called()
+        assert scope_file.read_text() == connected
+
+        store.fetchRemindersMatchingPredicate_completion_.side_effect = None
+        store.fetchRemindersMatchingPredicate_completion_.return_value = request
+        with patch.object(apple_reminders, "_LIST_FETCH_TIMEOUT_SECONDS", 0):
+            assert "Try again later" in await ask()
+        store.cancelFetchRequest_.assert_called_once_with(request)
+
+        imported_eventkit.reset_mock()
+        event_store.reset_mock()
+        scope_file.write_text('{"reminders": false}')
+        assert await ask() == connect_hint
+        imported_eventkit.assert_not_called()
+        assert not event_store.mock_calls
+        return reply
 
 
 async def _run_native_read_fixture(data_dir: Path) -> str:
