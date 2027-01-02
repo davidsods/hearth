@@ -9,7 +9,7 @@ final class SettingsNavigation {
 
     func openAdvanced() {
         advancedRequest = UUID()
-        NotificationCenter.default.post(name: .hearthOpenSettings, object: nil)
+        HearthAppNavigation.openHearthSettings()
     }
 
     func consumeAdvanced(_ id: UUID?) -> Bool {
@@ -68,7 +68,7 @@ struct SettingsContent: View {
         await AppLock.authenticate(reason: "Delete all Hearth data from this Mac")
     }
     @AppStorage(Self.deleteAllDataFlag) private var deleteAllDataEnabled = false
-    @AppStorage(AppLock.flag) private var appLockEnabled = false
+    @AppStorage(AppLock.flag) private var appLockEnabled = AppLock.defaultEnabled
     @AppStorage(AppLock.preference) private var lockOnLaunch = false
     @AppStorage("hearth.passwordStore.settings.enabled") private var passwordStoreEnabled = false
     @State private var showDeleteConfirmation = false

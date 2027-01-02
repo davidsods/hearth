@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 private struct Fixture: Decodable {
@@ -132,27 +133,51 @@ private struct Fixture: Decodable {
         return [node] + children.flatMap(descendants)
     }
     @MainActor private static func checkActivity(_ args: [String]) async throws {
-        struct Scenario: Decodable { let spoken, hidden: [String] }
+        struct Scenario: Decodable {
+            let spoken, hidden: [String]
+            let repairPath: String?
+            let afterRetry, settings: [String]?
+            let checkHeading: Bool?
+        }
         let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: args[2])))
         NSTimeZone.default = TimeZone(secondsFromGMT: -8 * 3600)!
         let store = WorkspaceChats(support: URL(fileURLWithPath: args[1], isDirectory: true),
                                    reply: { _ in fatalError("No reply expected") }, guardRoot: nil,
                                    runtime: .init(enabled: { false }))
+        let journal = HearthPaths(support: store.support).nbDataDirectory.appendingPathComponent("hearth.db")
+        let unreadableJournal = fixture.repairPath == nil ? nil : try Data(contentsOf: journal)
         let suite = "hearth.activity-fixture.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         defer { preferences.removePersistentDomain(forName: suite) }
-        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
-                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        window.ignoresMouseEvents = true
+        func panel() -> NSPanel {
+            let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                                 styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.ignoresMouseEvents = true
+            return window
+        }
         NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
-        let host = NSHostingView(rootView: MacWorkspace(store: store).defaultAppStorage(preferences))
-        window.contentView = host
+        let navigation = SettingsNavigation()
+        let window = panel()
+        window.contentView = NSHostingView(rootView: MacWorkspace(store: store, navigation: navigation)
+            .defaultAppStorage(preferences))
+        let settings = panel()
+        // Supply the Settings window at the presentation boundary, with the real Settings view.
+        let presentation = NotificationCenter.default.publisher(for: .hearthOpenSettings).sink { _ in
+            settings.contentView = NSHostingView(rootView: HearthSettingsView(navigation: navigation)
+                .environmentObject(AppState()).defaultAppStorage(preferences))
+            settings.orderFront(nil)
+        }
         window.orderFront(nil)
-        defer { window.orderOut(nil); window.contentView = nil }
+        defer {
+            presentation.cancel()
+            settings.close()
+            window.close()
+        }
 
-        func nodes() -> [NSObject] {
-            host.layoutSubtreeIfNeeded()
-            return descendants(host)
+        func nodes(in panel: NSPanel) -> [NSObject] {
+            guard let view = panel.contentView else { return [] }
+            view.layoutSubtreeIfNeeded()
+            return descendants(view)
         }
         func labels(_ node: NSObject) -> [String] {
             ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
@@ -161,34 +186,57 @@ private struct Fixture: Decodable {
                     .replacingOccurrences(of: "\u{00A0}", with: " ")
             }
         }
-        func activityButton() -> NSObject? {
-            nodes().first {
-                attribute($0, "accessibilityRole") as? String == "AXButton" && labels($0).contains("Activity")
-            }
+        func press(_ title: String) async {
+            let action = NSSelectorFromString("accessibilityPerformPress")
+            let deadline = ContinuousClock.now + .seconds(4)
+            repeat {
+                if let button = nodes(in: window).first(where: {
+                    attribute($0, "accessibilityRole") as? String == "AXButton" && labels($0).contains(title)
+                }), button.responds(to: action) {
+                    _ = button.perform(action)
+                    return
+                }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            preconditionFailure("Missing button: \(title)")
         }
-        let buttonDeadline = ContinuousClock.now + .seconds(4)
-        while activityButton() == nil && ContinuousClock.now < buttonDeadline { await Task.yield() }
-        let action = NSSelectorFromString("accessibilityPerformPress")
-        guard let button = activityButton(), button.responds(to: action) else {
-            preconditionFailure("Activity is missing from the default workspace sidebar")
+        func waitFor(_ expected: [String], in panel: NSPanel) async {
+            let deadline = ContinuousClock.now + .seconds(4)
+            var spoken: [String]
+            repeat {
+                spoken = nodes(in: panel).flatMap(labels)
+                var remaining = spoken[...]
+                if expected.allSatisfy({ text in
+                    guard let index = remaining.firstIndex(of: text) else { return false }
+                    remaining = remaining.suffix(from: index + 1)
+                    return true
+                }) {
+                    precondition(!fixture.hidden.contains { spoken.joined(separator: " ").contains($0) })
+                    return
+                }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            preconditionFailure("Missing or out-of-order content \(expected) in \(spoken)")
         }
-        _ = button.perform(action)
-        let deadline = ContinuousClock.now + .seconds(4)
-        var spoken: [String]
-        repeat {
-            spoken = nodes().flatMap(labels)
-            var remaining = spoken[...]
-            if fixture.spoken.allSatisfy({ text in
-                guard let index = remaining.firstIndex(of: text) else { return false }
-                remaining = remaining.suffix(from: index + 1)
-                return true
-            }) {
-                precondition(!fixture.hidden.contains { spoken.joined(separator: " ").contains($0) })
-                return
-            }
-            await Task.yield()
-        } while ContinuousClock.now < deadline
-        preconditionFailure("Missing or out-of-order Activity content \(fixture.spoken) in \(spoken)")
+        await press("Activity")
+        await waitFor(fixture.spoken, in: window)
+        if fixture.checkHeading == true {
+            precondition(nodes(in: window).contains {
+                labels($0).contains("Activity") && attribute($0, "accessibilityRole") as? String == "AXHeading"
+            }, "Activity title is missing its accessibility heading")
+        }
+        if let repairPath = fixture.repairPath, let afterRetry = fixture.afterRetry {
+            let currentJournal = try Data(contentsOf: journal)
+            precondition(currentJournal == unreadableJournal, "Opening Activity changed the unreadable journal")
+            try FileManager.default.removeItem(at: journal)
+            try FileManager.default.moveItem(at: URL(fileURLWithPath: repairPath), to: journal)
+            await press("Retry")
+            await waitFor(afterRetry, in: window)
+        }
+        if let titles = fixture.settings {
+            await press(titles[0])
+            await waitFor(Array(titles.dropFirst()), in: settings)
+        }
     }
 
     @MainActor private static func checkPrivacyHistory(_ args: [String]) async throws {
