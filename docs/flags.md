@@ -31,6 +31,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_CALENDAR_FREE_SLOT_BOOKING_ENABLED` | off | HEA-459 |  |
 | `HEARTH_NB_CALENDAR_FREE_TIME_ENABLED` | off | HEA-434 |  |
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
+| `HEARTH_NB_CALENDAR_WHOLE_READ_ENABLED` | off | HEA-807 |  |
 | `HEARTH_NB_CALENDAR_WRITE_ENABLED` | off | HEA-97 |  |
 | `HEARTH_NB_CLIPBOARD_ENABLED` | off | HEA-538 |  |
 | `HEARTH_NB_CONFIRM_BUTTONS_ENABLED` | off | HEA-103 |  |

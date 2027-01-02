@@ -43,7 +43,7 @@ def settings_binary(tmp_path_factory):
     binary = tmp_path / "settings-connections"
     workspace = instrument_connections(app / "Hearth/MacWorkspace.swift", tmp_path, [
         ('Text(engineStatus)', 'engineStatus'),
-        ('Text("macOS grants full Calendar access and control of Mail. Connect each service to save your access choice. Mail handles sync. Sending requires approval.")', f'"{MANAGED_ACCESS}"'),
+        ('Text("macOS grants full Calendar access and control of Mail. Choose one calendar for Hearth. Connect Mail to save your access choice. Mail handles sync. Sending requires approval.")', f'"{MANAGED_ACCESS}"'),
         ('Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")', f'"{MANAGED_ACCESS}"'),
         ('Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")',
          '"While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks."'),
@@ -96,7 +96,8 @@ struct SettingsLayoutMarker: NSViewRepresentable {
 @main @MainActor
 struct SettingsFixtureLaunch {
     static func main() {
-        // Exercise the three Settings routes independently of the Touch ID control.
+        // This navigation fixture drives Settings buttons by position. Keep the
+        // unrelated Touch ID checkbox out of its synthetic menu.
         UserDefaults.standard.register(defaults: [AppLock.flag: false])
         let args = CommandLine.arguments
         if args.count > 2 {

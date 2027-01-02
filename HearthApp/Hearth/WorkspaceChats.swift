@@ -94,11 +94,25 @@ final class WorkspaceChats {
     }
 
     struct Target: Equatable { let chat: URL; let update: String }
+    struct OneTurnRequest {
+        let chat: String
+        let id: UUID
+        let text: String
+    }
+
+    struct OneTurnReply {
+        let chat: String
+        let id: UUID
+        let text: String
+    }
+
+    typealias OneTurnHandler = @MainActor (OneTurnRequest) async throws -> OneTurnReply
     typealias Reply = ([FirstLocalChatMessage]) async throws -> FirstLocalChatMessage
     typealias DisplayChunk = @MainActor (String) -> Void
     typealias SyntheticReply = @MainActor ([FirstLocalChatMessage], @escaping DisplayChunk) async throws -> Void
     let support: URL
     private let reply: Reply?
+    private let oneTurnHandler: OneTurnHandler?
     private let syntheticReply: SyntheticReply?
     private let localRequest: OllamaService.LocalRequest
     private let guardRoot: URL?
@@ -116,6 +130,8 @@ final class WorkspaceChats {
     static let stopReplyFlag = "hearth.macChatStopReply.enabled"
     let stopReplyEnabled = UserDefaults.standard.object(forKey: stopReplyFlag) == nil
         || UserDefaults.standard.bool(forKey: stopReplyFlag)
+    static let oneTurnFlag = "hearth.macChatOneTurn.enabled"
+    private let oneTurnEnabled = UserDefaults.standard.bool(forKey: oneTurnFlag)
     static let attachmentsFlag = "hearth.macChatAttachments.enabled"
     let attachmentsEnabled = UserDefaults.standard.bool(forKey: attachmentsFlag)
     nonisolated static var readableTitlesEnabled: Bool {
@@ -143,6 +159,7 @@ final class WorkspaceChats {
         support: URL = HearthPaths.shared.appSupportDirectory,
         reply: Reply? = nil,
         syntheticReply: SyntheticReply? = nil,
+        oneTurnHandler: OneTurnHandler? = nil,
         guardRoot: URL? = OllamaService.chatGuardRoot,
         python: URL = OllamaService.chatGuardPython,
         runtime: MacChecks.Runtime = .init(),
@@ -153,6 +170,7 @@ final class WorkspaceChats {
         self.runtime = runtime
         self.vault = vault
         self.reply = reply
+        self.oneTurnHandler = oneTurnHandler
         self.syntheticReply = syntheticReply
         self.localRequest = localRequest
         self.guardRoot = guardRoot
@@ -404,9 +422,13 @@ final class WorkspaceChats {
                 chats[index].modelLoading = loaded == false
             }
             async let _: Void = watchModelLoading(model, at: index)
-            if checksEnabledAtSend,
-               let response = try? await runtime.run(["chat": key(id), "action": "say", "phase": "classify", "text": content]),
-               !response.isEmpty {
+            var checkResponse: String?
+            if checksEnabledAtSend {
+                checkResponse = try? await runtime.run([
+                    "chat": key(id), "action": "say", "phase": "classify", "text": content,
+                ])
+            }
+            if let response = checkResponse, !response.isEmpty {
                 try Task.checkCancellation()
                 if var submission = try? JSONDecoder().decode([String: String].self, from: Data(response.utf8)) {
                     submission["chat"] = key(id)
@@ -425,6 +447,17 @@ final class WorkspaceChats {
                 return FirstLocalChatMessage(role: "assistant", content: response)
             } else {
                 try Task.checkCancellation()
+                if oneTurnEnabled, checkResponse == "" {
+                    guard let oneTurnHandler else { throw URLError(.resourceUnavailable) }
+                    let request = OneTurnRequest(chat: key(id), id: UUID(), text: content)
+                    let response = try await oneTurnHandler(request)
+                    try Task.checkCancellation()
+                    guard response.chat == request.chat, response.id == request.id,
+                          !response.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw URLError(.cannotDecodeContentData)
+                    }
+                    return FirstLocalChatMessage(role: "assistant", content: response.text)
+                }
                 // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
                 var messages = chats[index].messages
                 if let attachment {

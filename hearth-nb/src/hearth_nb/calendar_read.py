@@ -507,8 +507,8 @@ class EventKitCalendarBackend:
     def list_events(self, *, start: datetime, end: datetime, limit: int | None = None) -> CalendarListResult:
         if sys.platform != "darwin":
             return CalendarListResult((), "unavailable", "Calendar read requires macOS.")
-        identifier = connection_scopes.calendar_identifier()
-        if identifier is None:
+        scope = connection_scopes.calendar_read_scope()
+        if scope is None:
             return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
         try:
             import EventKit  # type: ignore[import-not-found]
@@ -518,17 +518,20 @@ class EventKitCalendarBackend:
                 (), "unavailable", "EventKit bindings missing (pyobjc-framework-EventKit, MIT)."
             )
         try:
-            store = EventKit.EKEventStore.alloc().init()
             # EventKit assigns 3 to full access (formerly authorized) and 4 to write-only access.
             if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) != 3:
                 return CalendarListResult((), "denied", connection_scopes.denied(_calendar_denied_copy()))
-            calendar = store.calendarWithIdentifier_(identifier)
-            if calendar is None:
-                return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
+            store = EventKit.EKEventStore.alloc().init()
+            calendars = None  # EventKit searches all calendars when given nil.
+            if scope is not True:
+                calendar = store.calendarWithIdentifier_(scope)
+                if calendar is None:
+                    return CalendarListResult((), "denied", connection_scopes.denied(_MAC_CONNECT))
+                calendars = [calendar]
             pred = store.predicateForEventsWithStartDate_endDate_calendars_(
                 NSDate.dateWithTimeIntervalSince1970_(start.timestamp()),
                 NSDate.dateWithTimeIntervalSince1970_(end.timestamp()),
-                [calendar],
+                calendars,
             )
             out: list[CalendarEvent] = []
             for ek in (store.eventsMatchingPredicate_(pred) or [])[-limit if limit else None:]:

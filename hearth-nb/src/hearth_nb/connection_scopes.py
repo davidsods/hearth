@@ -4,6 +4,7 @@ import os
 from contextlib import suppress
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Literal
 from hearth_nb.flags import flag_env_value
 from hearth_nb.settings import get_settings
 FILE_DENIED = "I can't read that file. Select an available folder in Connections."
@@ -34,8 +35,11 @@ def has_saved_connection(source: str) -> bool:
     return selection(source) is True
 
 
-def calendar_identifier() -> str | None:
+def calendar_read_scope() -> str | Literal[True] | None:
+    """Return a legacy calendar ID, explicit whole-Calendar access, or no read consent."""
     choice = selection("calendar")
+    if choice is True and enabled() and flag_env_value("HEARTH_NB_CALENDAR_WHOLE_READ_ENABLED"):
+        return True
     identifier = choice.get("id") if isinstance(choice, dict) else None
     return identifier if isinstance(identifier, str) and identifier.strip() else None
 
