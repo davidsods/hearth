@@ -13,7 +13,9 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
@@ -27,7 +29,7 @@ from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks.schedule import _clock
 from hearth_nb.secret_redaction import redact_reply
-from hearth_nb.store.db import get_hearth_db
+from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 logger = logging.getLogger(__name__)
 
@@ -314,17 +316,17 @@ async def handle(settings: Any, payload: dict) -> dict:
         ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
         return {"ideas": [idea.model_dump() for idea in ideas]}
     chat = payload["chat"]
-    if action == "say":
-        words = " ".join(str(payload.get("text") or "").casefold().split())
-        listing = words in {"list reminders", "list my reminders"}
-        stop = "stop reminder"
-        if listing or words == stop or words.startswith(stop + " "):
-            if not _reminders_enabled():
-                return {"reply": "Weekday reminders are off."}
-            if not isinstance(chat, str) or not chat.strip():
-                return {"reply": "Open a saved chat to manage its reminders."}
-            target = None if listing else words[len(stop):].strip()
-            return {"reply": CheckStore(settings.data_dir).reminder_reply(chat, target)}
+    if action in ("classify", "say"):
+        result = await _classify(settings, str(chat or ""), str(payload.get("text") or ""))
+        if submission := result.get("submission"):
+            if action == "classify" or payload.get("phase") == "classify":
+                # The native runtime carries either a complete reply or the structured
+                # action to submit. Only the second invocation can change a check.
+                return {"reply": json.dumps(submission)}
+            return _submit(settings, str(chat or ""), submission)
+        return result
+    if action == "submit":
+        return _submit(settings, str(chat or ""), payload)
     if action in ("starter_preview", "starter_activate"):
         activating = action == "starter_activate"
         if activating and not enabled():
@@ -367,24 +369,77 @@ async def handle(settings: Any, payload: dict) -> dict:
     store, chat = CheckStore(settings.data_dir), str(chat)
     check = store.get(chat)
     card_action = action in ("approve", "decline", "pause", "resume")
-    if action == "say":
-        text = str(payload.get("text") or "")
-        words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
-        if check is not None and check.state == "proposed" and words in _YES | _NO:
-            action = "approve" if words in _YES else "decline"
-        else:
-            request = await _read(settings, text, check)
-            if request is None or request.operation == "none":
-                return {"reply": ""}
-            action = request.operation
-            if action == "change" and check is None:
-                action = "create"
-            if action in ("create", "change"):
-                return {"reply": _set(store, chat, check, request, now)}
     reply, outcome = _apply(store, chat, check, action, now)
     if not card_action or outcome == "changed":
         store.publish(now)
     return {"reply": reply, "outcome": outcome} if card_action else {"reply": reply}
+
+
+def _read_check(data_dir: Path, chat: str) -> Check | None:
+    # The normal store runs migrations and creates tables on open. Classification
+    # must leave existing checks alone and must not initialize a new store.
+    path = resolve_hearth_db_path(data_dir)
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mac_checks'").fetchone():
+            return None
+        row = conn.execute("SELECT body FROM mac_checks WHERE chat=?", (chat,)).fetchone()
+    return Check(**json.loads(row[0])) if row else None
+
+
+async def _classify(settings: Any, chat: str, text: str) -> dict:
+    words = " ".join(text.casefold().split())
+    listing = words in {"list reminders", "list my reminders"}
+    stop = "stop reminder"
+    if listing or words == stop or words.startswith(stop + " "):
+        if not _reminders_enabled():
+            return {"reply": "Weekday reminders are off."}
+        if not chat.strip():
+            return {"reply": "Open a saved chat to manage its reminders."}
+        operation = "list_reminders" if listing else "stop_reminder"
+        return {"reply": "", "submission": {"operation": operation, "target": words[len(stop):].strip()}}
+
+    check = _read_check(settings.data_dir, chat)
+    words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
+    if check is not None and check.state == "proposed" and words in _YES | _NO:
+        operation = "approve" if words in _YES else "decline"
+        return {"reply": "", "submission": {"operation": operation, "proposal": json.dumps(asdict(check))}}
+
+    request = await _read(settings, text, check)
+    if request is None or request.operation == "none":
+        return {"reply": ""}
+    return {"reply": "", "submission": request.model_dump()}
+
+
+def _submit(settings: Any, chat: str, payload: dict) -> dict:
+    if not enabled():
+        return {"reply": "Checks are off."}
+    if not chat.strip():
+        return {"reply": "Open a saved chat to manage its checks."}
+    action = payload.get("operation")
+    if action in ("list_reminders", "stop_reminder"):
+        if not _reminders_enabled():
+            return {"reply": "Weekday reminders are off."}
+        target = None if action == "list_reminders" else str(payload.get("target", ""))
+        return {"reply": CheckStore(settings.data_dir).reminder_reply(chat, target)}
+
+    request = None
+    if action not in ("approve", "decline"):
+        request = _Request.model_validate({field: payload.get(field) for field in _Request.model_fields})
+        if request.operation == "none":
+            return {"reply": ""}
+    now = datetime.fromtimestamp(clock(), local_zone())
+    store = CheckStore(settings.data_dir)
+    check = store.get(chat)
+    if request is None and (check is None or check.state != "proposed"
+                            or payload.get("proposal") != json.dumps(asdict(check))):
+        return {"reply": "This check changed. Review it before trying again."}
+    if request is not None and request.operation in ("create", "change"):
+        return {"reply": _set(store, chat, check, request, now)}
+    reply, _ = _apply(store, chat, check, action, now)
+    store.publish(now)
+    return {"reply": reply}
 
 
 def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime) -> str:

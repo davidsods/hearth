@@ -135,9 +135,7 @@ def test_hea787_connections_engine_recovery(tmp_path, connections_binary):
     })
 
 
-@pytest.mark.timeout(240)
-def test_hea797_fresh_connections_and_independent_rollback(tmp_path, connections_binary):
-    dataset = ROOT / "evals/features/hea813-connections-mac-verification.yaml"
+def _run_default_rows_connections_case(tmp_path, connections_binary, dataset: Path) -> None:
     case = yaml.safe_load(dataset.read_text())["cases"][0]
     metadata = case["metadata"]
     subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
@@ -163,3 +161,15 @@ def test_hea840_calendar_selection(tmp_path, connections_binary):
         "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
         "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
     })
+
+
+@pytest.mark.timeout(480)
+def test_hea797_fresh_connections_and_independent_rollback(tmp_path, connections_binary):
+    # HEA-813 and HEA-832 each get an isolated synthetic profile (separate HOME/support trees).
+    for dataset in (
+        ROOT / "evals/features/hea813-connections-mac-verification.yaml",
+        ROOT / "evals/features/hea832-connections-verification.yaml",
+    ):
+        home = tmp_path / dataset.stem
+        home.mkdir()
+        _run_default_rows_connections_case(home, connections_binary, dataset)

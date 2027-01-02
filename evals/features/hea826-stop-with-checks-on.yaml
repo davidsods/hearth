@@ -1,0 +1,37 @@
+name: hea826-stop-with-checks-on
+cases:
+  - name: hea826-classify-before-saving
+    inputs:
+      prompt: "Hello"
+    metadata:
+      source: HEA-826
+      flag: HEARTH_NB_MAC_CHECKS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Hello! How can I help?"
+      mac_checks:
+        use_default_flag: true
+        structured:
+          - {operation: none, check_time: "", meeting_before: ""}
+          - {operation: create, check_time: "", meeting_before: "09:00"}
+        steps:
+          - at: "2030-01-07T10:00"
+            action: {action: classify, text: "Remind me to call the vet tomorrow at 3 pm"}
+            classified: null
+            state: []
+          - {at: "2030-01-08T15:01", state: [], updates: []}
+          - at: "2030-01-08T15:02"
+            action: {action: classify, text: "Give me a heads-up the night before if my first meeting starts before 9 AM."}
+            classified: create
+            state: []
+          - at: "2030-01-08T15:03"
+            submit_classified: true
+            reply: ["Work · Test", "It's off until you turn it on"]
+            state: [proposed]
+          - at: "2030-01-08T15:04"
+            action: {action: approve}
+            reply: ["It's on."]
+            state: ["on"]
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

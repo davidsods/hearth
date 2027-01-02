@@ -496,6 +496,161 @@ async def run_mac_chat_frame_turn_scenario(data_dir: Path, prompt: str) -> None:
         reload_settings()
 
 
+async def run_mac_chat_engine_route_scenario(data_dir: Path, prompt: str) -> None:
+    """Exercise authenticated socket delivery and Stop against the real chat engine."""
+    import json
+    from unittest.mock import patch
+
+    import httpx
+
+    from hearth_nb.app import HearthSettings, chat
+    from hearth_nb.mac_chat_channel import MAX_PAYLOAD_BYTES, MacChatConnectionGate, MacChatFrameError
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.tracing import chat_ref, get_tracing
+
+    class PeerSecurity:
+        trusted = False
+
+        def peer_uid(self, connection: socket.socket) -> int:
+            return os.geteuid()
+
+        def audit_token(self, connection: socket.socket) -> bytes:
+            return b"S" * 32
+
+        def verify(self, token: bytes, requirement: str) -> bool:
+            return self.trusted
+
+    credentials = PeerSecurity()
+    gate = MacChatConnectionGate("ABCDEF1234", peer_security=credentials)
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1", ollama_model="fixture",
+        ollama_num_ctx=4096, ollama_api_key="fixture", ollama_keep_alive="0",
+        ollama_preload_on_startup=False, ollama_reasoning_effort=None,
+        data_dir=data_dir, intent_router_mode="regex",
+    )
+    loop = asyncio.get_running_loop()
+    first_chat, second_chat = (f"mac-{uuid.uuid4()}" for _ in range(2))
+    first_id, second_id, stop_id = (str(uuid.uuid4()) for _ in range(3))
+    first_text, second_text, stop_text = (f"{prompt} Use the name {name}." for name in ("Ada", "Bo", "Cy"))
+    replies = {first_text: "Hello, Ada.", second_text: "Hello, Bo."}
+    dispatched: list[str] = []
+    in_model = asyncio.Event()
+    cancelled_in_model = asyncio.Event()
+
+    async def run_turn(text: str, *, chat_id: str) -> str:
+        dispatched.append(chat_id)
+        return await chat(text, chat_id=chat_id, settings=settings)
+
+    async def ollama_send(_client: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        assert request.url.host == "127.0.0.1" and request.url.port == 11434
+        if request.url.path == "/api/status":
+            return httpx.Response(200, json={"cloud": {"disabled": True}}, request=request)
+        assert request.url.path == "/v1/chat/completions", request.url.path
+        body = json.loads(request.content)
+        user_messages = [msg["content"] for msg in body["messages"] if msg["role"] == "user"]
+        if user_messages[-1] == stop_text:
+            in_model.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled_in_model.set()
+                raise
+        assert user_messages == [user_messages[-1]], "A different Mac chat's history reached the model"
+        reply = replies[user_messages[-1]]
+        if not body.get("stream"):
+            return httpx.Response(200, request=request, json={
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply},
+                             "finish_reason": "stop"}],
+            })
+        chunk = {"id": "fixture", "model": "fixture", "object": "chat.completion.chunk", "created": 0,
+                 "choices": [{"index": 0, "delta": {"content": reply}, "finish_reason": "stop"}]}
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
+                              text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+    async def oversized_turn(text: str, *, chat_id: str) -> str:
+        return "😀" * 3000  # exceeds the byte limit after JSON escaping
+
+    async def exchange(
+        chat_id: str, request_id: str, text: str, *, refusal: str | None = None, reply: str | None = None
+    ) -> None:
+        payload = json.dumps(dict(version=1, chat_id=chat_id, request_id=request_id, text=text)).encode()
+        frame = len(payload).to_bytes(4, "big") + payload
+        engine, peer = socket.socketpair(socket.AF_UNIX)
+        with engine, peer:
+            peer.setblocking(False)
+            await loop.sock_sendall(peer, frame)
+            if refusal:
+                with engine.dup() as probe:
+                    try:
+                        await gate.serve(engine, run_turn, timeout_s=5)
+                    except MacChatFrameError as exc:
+                        assert exc.reason == refusal
+                    else:
+                        raise AssertionError(f"Expected socket refusal: {refusal}")
+                    if refusal == "peer_refused":
+                        assert probe.recv(len(frame), socket.MSG_PEEK) == frame
+                return
+            runner = oversized_turn if reply is not None else run_turn
+            task = asyncio.create_task(gate.serve(engine, runner, timeout_s=5))
+            try:
+                if request_id == stop_id:
+                    await asyncio.wait_for(in_model.wait(), timeout=5)
+                    peer.shutdown(socket.SHUT_WR)  # signal disconnect while retaining the read end to check for a reply
+                    await asyncio.wait_for(task, timeout=5)
+                    assert cancelled_in_model.is_set()
+                    assert await loop.sock_recv(peer, 1) == b""
+                else:
+                    wire = bytearray()
+                    while chunk := await loop.sock_recv(peer, 4096):
+                        wire += chunk
+                        assert len(wire) <= 4 + MAX_PAYLOAD_BYTES
+                    await task
+                    assert 0 < int.from_bytes(wire[:4], "big") == len(wire) - 4
+                    assert json.loads(wire[4:]) == {
+                        "version": 1, "request_id": request_id, "text": reply if reply is not None else replies[text],
+                    }
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    try:
+        with (
+            patch.dict(os.environ, {
+                "HOME": str(data_dir),
+                "XDG_CONFIG_HOME": str(data_dir / "config"),
+                "HEARTH_DATA_DIR": str(data_dir),
+                "HEARTH_HEARTH_DB": str(data_dir / "hearth.db"),
+            }),
+            block_non_loopback_connects(),
+            patch.object(httpx.AsyncClient, "send", ollama_send),
+            patch("tiktoken.get_encoding", side_effect=OSError("offline fixture")),
+        ):
+            reload_settings()
+            async with asyncio.timeout(20):
+                await exchange(first_chat, first_id, first_text, refusal="peer_refused")
+                assert dispatched == []
+                credentials.trusted = True
+                await exchange(first_chat, first_id, first_text)
+                await exchange(second_chat, first_id, second_text, refusal="replayed_request")
+                assert dispatched == [f"mac:{first_chat}"]
+                await exchange(second_chat, second_id, second_text)
+                await exchange(first_chat, stop_id, stop_text)
+                tracing = get_tracing(settings)
+                assert tracing is not None
+                assert {(row["chat_ref"], row["final_reply"]) for row in tracing.store.recent_turns()
+                        if row["final_reply"]} == {
+                    (chat_ref(f"mac:{first_chat}"), replies[first_text]),
+                    (chat_ref(f"mac:{second_chat}"), replies[second_text]),
+                }
+                await exchange(
+                    f"mac-{uuid.uuid4()}", str(uuid.uuid4()), first_text,
+                    reply="Hearth's reply was too long. Try asking for a shorter answer.",
+                )
+    finally:
+        reload_settings()
+
+
 async def run_mac_chat_step_progress_scenario(data_dir: Path, prompt: str) -> None:
     """Drive a framed turn through real gated tools with external access disabled."""
     import json
@@ -932,6 +1087,15 @@ async def run_nb_full_agent_turn(
             )
         return HearthEvalOutput(
             reply="Mac steps arrived before the reply and stopped when the turn ended."
+        )
+
+    if meta.get("mac_chat_engine_route_eval"):
+        with TemporaryDirectory(prefix="hearth-mac-engine-route-eval-") as directory:
+            await asyncio.wait_for(
+                run_mac_chat_engine_route_scenario(Path(directory), prompt), timeout=case_timeout_sec
+            )
+        return HearthEvalOutput(
+            reply="Mac chat isolated its replies, refused untrusted and replayed requests, and stopped on disconnect."
         )
 
     if meta.get("mac_chat_frame_turn_eval"):

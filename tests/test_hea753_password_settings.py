@@ -133,6 +133,7 @@ enum PasswordSettingsChecks {
 
         let suite = "hearth.password-settings-test.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(false, forKey: AppLock.flag)
         let content = SettingsContent(available: true, onboarding: false, openConnections: {},
                                       perform: { _ in }, passwordVault: KeychainVault(system: vault))
         let view = NSHostingView(rootView: content.defaultAppStorage(defaults))

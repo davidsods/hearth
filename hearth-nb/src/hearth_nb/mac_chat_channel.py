@@ -8,6 +8,7 @@ connection gate authenticates peers and reserves request IDs across connections.
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import json
 import math
@@ -66,7 +67,12 @@ async def run_mac_chat_frame(
     or cancellation propagates to the caller without producing a reply. The optional
     callback runs inline when a wrapped tool starts.
     """
-    request = decode_request(frame)
+    return await _run_request(decode_request(frame), run_turn, on_progress)
+
+
+async def _run_request(
+    request: MacChatRequest, run_turn: _TurnRunner, on_progress: ProgressCallback | None = None
+) -> MacChatReply:
     with mac_progress_scope(request.request_id, on_progress):
         reply = await run_turn(request.text, chat_id=f"mac:{request.chat_id}")
     return MacChatReply(request_id=request.request_id, text=reply)
@@ -119,18 +125,22 @@ def read_request(
             buf += chunk[: n - len(buf)]
         return bytes(buf)
 
-    header = take(LENGTH_PREFIX_BYTES)
+    length = _payload_length(take(LENGTH_PREFIX_BYTES))
+    payload = take(length)
+    if len(payload) != length:
+        raise MacChatFrameError("truncated")
+    return _decode_payload(payload)
+
+
+def _payload_length(header: bytes) -> int:
     if len(header) != LENGTH_PREFIX_BYTES:
         raise MacChatFrameError("truncated")
     length = int.from_bytes(header, "big")
     if length == 0:
         raise MacChatFrameError("empty_frame")
-    if length > MAX_PAYLOAD_BYTES:  # before any payload is read or allocated
+    if length > MAX_PAYLOAD_BYTES:
         raise MacChatFrameError("frame_too_large")
-    payload = take(length)
-    if len(payload) != length:
-        raise MacChatFrameError("truncated")
-    return _decode_payload(payload)
+    return length
 
 
 def decode_request(frame: bytes) -> MacChatRequest:
@@ -288,7 +298,7 @@ class MacChatConnectionGate:
     """Authenticate one request per accepted socket. Keep one gate for the engine lifetime.
 
     The engine supplies the trusted Developer ID team from its own configuration.
-    The caller owns the connection and its read timeout.
+    Use serve() to hand off ownership of a socket for the full turn.
     """
 
     def __init__(self, approved_team_id: str | None, *, peer_security: _PeerSecurity | None = None) -> None:
@@ -316,12 +326,68 @@ class MacChatConnectionGate:
             # The platform boundary fails closed without exposing OS details to the peer.
             return False
 
-    def accept_request(self, connection: socket.socket) -> MacChatRequest:
+    def _require_peer(self, connection: socket.socket) -> None:
         if not self._authenticated(connection):
             raise MacChatFrameError("peer_refused")
-        request = read_request(connection.recv)
+
+    def _reserve(self, request: MacChatRequest) -> None:
         with self._lock:
             if request.request_id in self._reserved_ids:
                 raise MacChatFrameError("replayed_request")
             self._reserved_ids.add(request.request_id)
+
+    def accept_request(self, connection: socket.socket) -> MacChatRequest:
+        self._require_peer(connection)
+        request = read_request(connection.recv)
+        self._reserve(request)
         return request
+
+    async def serve(
+        self, connection: socket.socket, run_turn: _TurnRunner, *, timeout_s: float
+    ) -> None:
+        """Own an accepted socket for one turn and close it on every outcome.
+
+        The client keeps its write side open while waiting for a reply. EOF,
+        a socket read failure, or extra bytes ends the turn without a reply.
+        A reply uses the request's length prefix and carries version, request_id
+        and text. Protocol refusals and timeouts propagate to the listener.
+        """
+        loop = asyncio.get_running_loop()
+
+        async def take(length: int) -> bytes:
+            data = bytearray()
+            while len(data) < length:
+                chunk = await loop.sock_recv(connection, length - len(data))
+                if not chunk:
+                    raise MacChatFrameError("truncated")
+                data.extend(chunk)
+            return bytes(data)
+
+        with connection:
+            self._require_peer(connection)
+            connection.setblocking(False)
+            async with asyncio.timeout(timeout_s):
+                length = _payload_length(await take(LENGTH_PREFIX_BYTES))
+                request = _decode_payload(await take(length))
+                self._reserve(request)
+
+                disconnected = asyncio.create_task(loop.sock_recv(connection, 1))
+                turn = asyncio.create_task(_run_request(request, run_turn))
+                try:
+                    done, _ = await asyncio.wait({turn, disconnected}, return_when=asyncio.FIRST_COMPLETED)
+                    if disconnected not in done:
+                        await loop.sock_sendall(connection, _reply_frame(turn.result()))
+                finally:
+                    disconnected.cancel()
+                    turn.cancel()
+                    await asyncio.gather(disconnected, turn, return_exceptions=True)
+
+
+def _reply_frame(reply: MacChatReply) -> bytes:
+    body = {"version": PROTOCOL_VERSION, "request_id": reply.request_id, "text": reply.text}
+    # Bound serialization work even when the engine returns a very large string.
+    payload = json.dumps(body).encode() if len(reply.text) <= MAX_PAYLOAD_BYTES else b""
+    if not payload or len(payload) > MAX_PAYLOAD_BYTES:
+        body["text"] = "Hearth's reply was too long. Try asking for a shorter answer."
+        payload = json.dumps(body).encode()
+    return len(payload).to_bytes(LENGTH_PREFIX_BYTES, "big") + payload
