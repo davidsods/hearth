@@ -1,0 +1,37 @@
+# HEA-695: shared fixture for the native workspace journey and the read-only Mac engine.
+name: hea695-mac-chat-workspace-wiring
+cases:
+  - name: mac-chat-shows-an-unsent-reply-to-the-matching-email
+    inputs:
+      prompt: Search my email for the Alder meeting and draft a reply here.
+    metadata:
+      source: HEA-695
+      area: mail
+      channel: mac
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      mail_search_evidence: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Alder}
+      mail_eval_messages:
+        - {message_id: "37", sender: "Remy <remy@example.test>", subject: Alder meeting at 10}
+        - {message_id: "49", sender: "Ari <ari@example.test>", subject: Willow meeting at 12}
+      mock_reply: "Hi Remy, thanks for the details about the Alder meeting at 10."
+      workspace:
+        other_prompt: Tell me a short joke.
+        local_reply: Here is an ordinary local reply.
+        check_reply: Check handled this turn.
+        retry_message: Hearth couldn’t finish this turn. Try again.
+        mail_scope: {account: fixture-a, label: Example, path: [Projects, Inbox]}
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_search]
+          forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: |-
+            Hi Remy, thanks for the details about the Alder meeting at 10.
+
+            Preview only. Nothing was sent or saved.
