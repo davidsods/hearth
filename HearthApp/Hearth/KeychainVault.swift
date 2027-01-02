@@ -11,8 +11,11 @@ struct KeychainVault {
         let username: String
     }
 
+    private static let localPasswordsService = "com.hearth.app.local-passwords"
     // Settings items carry list metadata and use a different ACL from biometric-only items.
     private static let settingsService = "com.hearth.app.settings-passwords"
+    private static let chatHistoryService = "com.hearth.app.chat-history"
+    private static let chatHistoryAccount = "aes-gcm-v1"
 
     struct Login: Codable, Equatable {
         let username: String
@@ -105,6 +108,21 @@ struct KeychainVault {
         try requireSuccess(system.delete(selector(id: id)))
     }
 
+    /// Call only after the user has confirmed and authorized a full reset.
+    func purgeForReset() throws {
+        let queries = try [
+            selector(service: Self.localPasswordsService),
+            selector(service: Self.settingsService),
+            selector(service: Self.chatHistoryService, account: Self.chatHistoryAccount),
+        ]
+        for query in queries {
+            let status = system.delete(query)
+            if status != errSecItemNotFound {
+                try requireSuccess(status)
+            }
+        }
+    }
+
     func save(site: String, username: String, password: String) throws {
         var item = try selector(service: Self.settingsService, account: UUID().uuidString)
         guard let control = SecAccessControlCreateWithFlags(
@@ -182,7 +200,7 @@ struct KeychainVault {
     }
 
     func chatHistoryKey(createIfMissing: Bool) throws -> SymmetricKey {
-        let selector = try selector(service: "com.hearth.app.chat-history", account: "aes-gcm-v1")
+        let selector = try selector(service: Self.chatHistoryService, account: Self.chatHistoryAccount)
         var query = selector
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -204,7 +222,7 @@ struct KeychainVault {
     }
 
     private func selector(id: UUID) throws -> [String: Any] {
-        try selector(service: "com.hearth.app.local-passwords", account: id.uuidString)
+        try selector(service: Self.localPasswordsService, account: id.uuidString)
     }
 
     private func selector(service: String, account: String? = nil) throws -> [String: Any] {

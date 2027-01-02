@@ -5,6 +5,94 @@ import Security
 @main
 enum KeychainVaultChecks {
     static func main() throws {
+        if let fixturePath = CommandLine.arguments.dropFirst().first {
+            let data = try Data(contentsOf: URL(fileURLWithPath: fixturePath))
+            try checkResetPurge(JSONDecoder().decode(PurgeFixture.self, from: data))
+        } else {
+            try checkBiometricPasswordStore()
+        }
+    }
+
+    private struct PurgeFixture: Decodable {
+        let removed: [Item]
+        let preserved: [Item]
+
+        struct Item: Decodable, Hashable {
+            let service: String
+            let account: String
+            var group: String?
+            var dataProtection: Bool?
+            var synchronizable: Bool?
+
+            func matches(_ query: [String: Any], privateGroup: String) -> Bool {
+                precondition(query[kSecClass as String] as? String == kSecClassGenericPassword as String)
+                let attributes: [String: NSObject] = [
+                    kSecClass as String: kSecClassGenericPassword as String as NSString,
+                    kSecAttrService as String: service as NSString,
+                    kSecAttrAccount as String: account as NSString,
+                    kSecAttrAccessGroup as String: (group ?? privateGroup) as NSString,
+                    kSecUseDataProtectionKeychain as String: NSNumber(value: dataProtection ?? true),
+                    kSecAttrSynchronizable as String: NSNumber(value: synchronizable ?? false),
+                ]
+                return query.allSatisfy { key, value in
+                    attributes[key]?.isEqual(value) == true
+                }
+            }
+        }
+    }
+
+    private static func checkResetPurge(_ fixture: PurgeFixture) throws {
+        let privateGroup = "TESTTEAM.com.hearth.app"
+        let credential = "synthetic-reset-credential"
+        let baseline = Dictionary(uniqueKeysWithValues: (fixture.removed + fixture.preserved).map {
+            ($0, Data(credential.utf8))
+        })
+        let preserved = baseline.filter { fixture.preserved.contains($0.key) }
+        var items = baseline
+        var settingsDeleteFailure: OSStatus?
+        var system = KeychainVault.System()
+        system.appIdentifier = { privateGroup }
+        system.hasTouchID = { _ in preconditionFailure("Reset must not request Touch ID in the vault") }
+        system.add = { _ in preconditionFailure("Reset must not write credentials") }
+        system.copy = { _ in preconditionFailure("Reset must not read credentials") }
+        system.delete = { query in
+            if let settingsDeleteFailure,
+               query[kSecAttrService as String] as? String == "com.hearth.app.settings-passwords" {
+                return settingsDeleteFailure
+            }
+            let matching = items.keys.filter { $0.matches(query, privateGroup: privateGroup) }
+            for item in matching { items.removeValue(forKey: item) }
+            return matching.isEmpty ? errSecItemNotFound : errSecSuccess
+        }
+
+        let vault = KeychainVault(system: system)
+        try vault.purgeForReset()
+        precondition(items == preserved, "Reset must delete only the owned entries")
+        try KeychainVault(system: system).purgeForReset()
+        precondition(items == preserved, "Retry must preserve unrelated entries")
+
+        // Let the local-password deletion succeed before Security rejects the next deletion.
+        items = baseline
+        let afterPartialPurge = baseline.filter {
+            $0.key.service != "com.hearth.app.local-passwords" || fixture.preserved.contains($0.key)
+        }
+        settingsDeleteFailure = errSecNotAvailable
+        do {
+            try vault.purgeForReset()
+            preconditionFailure("Reset must report a Keychain deletion error")
+        } catch {
+            precondition(error as? KeychainVault.Failure == .storageFailed)
+            precondition(!String(reflecting: error).contains(credential))
+            precondition(!error.localizedDescription.contains(credential))
+            precondition(items == afterPartialPurge, "Reset must stop at the rejected deletion")
+        }
+        // The now-absent local-password service must not prevent the remaining deletions.
+        settingsDeleteFailure = nil
+        try vault.purgeForReset()
+        precondition(items == preserved, "Retry must erase remaining owned entries")
+    }
+
+    private static func checkBiometricPasswordStore() throws {
         typealias Vault = KeychainVault
         let id = UUID()
         let otherID = UUID()
