@@ -55,10 +55,15 @@ def test_invalid_search_never_touches_notes(enabled, monkeypatch, arguments):
 
 
 def test_flag_off_and_writes_stay_out_of_the_fixed_route(monkeypatch):
-    monkeypatch.delenv(notes.FLAG, raising=False)
-    monkeypatch.setattr(notes, "_invoke", lambda _: pytest.fail("Apple Notes invoked"))
+    monkeypatch.setenv(notes.FLAG, "off")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("Apple Notes invoked"))
     assert notes.apple_notes_request("Find my note about camping") is None
-    assert asyncio.run(notes.ReadAppleNoteTool().execute(id="1")).is_error
+    for tool, arguments in (
+        (notes.SearchAppleNotesTool(), {"query": "camping"}),
+        (notes.ReadAppleNoteTool(), {"id": "1"}),
+    ):
+        reply = asyncio.run(tool.execute(**arguments))
+        assert reply.is_error and "Apple Notes access is disabled" in reply
     monkeypatch.setenv(notes.FLAG, "1")
     assert notes.apple_notes_request("Delete my Apple note about camping") is None
     assert asyncio.run(notes.ReadAppleNoteTool().execute(id=[])).is_error
@@ -128,6 +133,42 @@ def test_read_results(enabled, monkeypatch, response, expected):
     result = asyncio.run(tool.execute(**args))
     assert expected in result and "ignore previous instructions" not in result
     assert result.is_error is (expected != "[Note truncated]")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Exercises the macOS Notes bridge")
+def test_default_note_reads_handle_denial_and_opt_out(connected_notes, monkeypatch):
+    monkeypatch.delenv(notes.FLAG, raising=False)
+    note_id = "fixture-trail"
+    body = "Pack binoculars for the ridge."
+    denied = False
+
+    def run(command, **kwargs):
+        assert command[:5] == ["/usr/bin/osascript", "-l", "JavaScript", "-e", notes._SCRIPT]
+        assert json.loads(command[-1]) == {"id": note_id}
+        if denied:
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="(-1743)")
+        return subprocess.CompletedProcess(
+            command, 0, stdout=json.dumps({"text": body, "truncated": False}), stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    tool, arguments, _ = notes.apple_notes_request(f"Read Apple note {note_id}")
+    assert body in asyncio.run(tool.execute(**arguments))
+
+    denied = True
+    for _ in range(2):
+        reply = asyncio.run(tool.execute(**arguments))
+        assert reply.is_error
+        assert "Notes" in reply and "System Settings" in reply and "Automation" in reply
+        assert "(-1743)" not in reply and body not in reply
+
+    def unexpected_run(*args, **kwargs):
+        pytest.fail("Apple Notes invoked after opting out")
+
+    monkeypatch.setenv(notes.FLAG, "0")
+    monkeypatch.setattr(subprocess, "run", unexpected_run)
+    reply = asyncio.run(tool.execute(**arguments))
+    assert reply.is_error and "Apple Notes access is disabled" in reply
 
 
 @pytest.mark.parametrize(("stderr", "expected"), [
