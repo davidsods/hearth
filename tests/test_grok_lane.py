@@ -1,9 +1,10 @@
-"""Grok Build lane: pinned model, uncapped budget, prompt rules, ledger behavior (hermetic)."""
+"""Grok Build lane: model routing, budget, prompt rules, and ledger behavior (hermetic)."""
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import tomllib
 from contextlib import ExitStack
 from pathlib import Path
@@ -51,7 +52,7 @@ def _setup(lane, monkeypatch, tmp_path, **config):
     monkeypatch.setitem(policy, "acquire_build", lambda paths, stack: "slot-1")
     monkeypatch.setitem(policy, "paths_match", lambda paths, kind: False)
     args = argparse.Namespace(ticket="HEA-123", paths=["scripts/x.py", CASE], prompt=scope,
-                          safety="normal")
+                          safety="normal", model="composer-2.5", fast="false")
     return args, sent
 
 
@@ -60,9 +61,29 @@ def _submit(lane, args, tmp_path, jobs):
         lane.submit(args, "test-key", tmp_path, jobs, stack)
 
 
-def test_payload_pins_composer_without_fast(lane):
-    body = lane.payload("HEA-123", "scope", ["a.py"], SHA, "bc-x")
-    assert body["model"] == {"id": "composer-2.5", "params": [{"id": "fast", "value": "false"}]}
+def _run_cli(lane, monkeypatch, tmp_path, argv):
+    with monkeypatch.context() as cli:
+        cli.setattr(lane.os, "environ", {"GROK_BUILD_API_KEY": "test-key"})
+        cli.setattr("sys.argv", ["grok-lane.py", *argv])
+        cli.setitem(lane.POLICY, "policy_directory", lambda: tmp_path)
+        assert lane.main() == 0
+
+
+@pytest.mark.parametrize("options,model,fast", [
+    ([], "composer-2.5", "false"),
+    (["--model", "custom-build", "--fast", "true"], "custom-build", "true"),
+])
+def test_submit_cli_records_routing(lane, monkeypatch, tmp_path, capsys, options, model, fast):
+    args, sent = _setup(lane, monkeypatch, tmp_path, uncapped=True)
+    _run_cli(lane, monkeypatch, tmp_path, [
+        "submit", args.ticket, "--paths", *args.paths, "--prompt", str(args.prompt),
+        "--safety", args.safety, *options,
+    ])
+    assert sent[0][1]["model"] == {"id": model, "params": [{"id": "fast", "value": fast}]}
+    job, = json.loads((tmp_path / "grok-runs.json").read_text())
+    assert job["model"] == model
+    assert job["fast"] is (fast == "true")
+    assert capsys.readouterr().out == f"{args.ticket}: submitted as {job['agent']} model={model} fast={fast}\n"
 
 
 def test_prompt_has_eval_case_license_and_oss_first_rules(lane):
@@ -221,7 +242,7 @@ def test_committed_toml_enables_lane_with_three_concurrent_and_valid_budget():
 
 
 def test_main_removes_key_from_environment(lane, monkeypatch, tmp_path):
-    monkeypatch.setenv("GROK_BUILD_API_KEY", "secret-value")
+    monkeypatch.setattr(lane.os, "environ", {"GROK_BUILD_API_KEY": "test-key"})
     monkeypatch.setattr(lane, "CONFIG", {"enabled": True, "maximum_concurrent": 2})
     monkeypatch.setattr("sys.argv", ["grok-lane.py", "status"])
     seen = {}
@@ -294,7 +315,11 @@ def test_grok_submit_refuses_shared_core(lane, monkeypatch, tmp_path):
     assert not sent
 
 
-def test_review_refreshes_legacy_clean_with_checklist(lane, monkeypatch, tmp_path):
+@pytest.mark.parametrize("options,model,effort", [
+    ([], "gpt-6.2-sol", "medium"),
+    (["--model", "custom-review", "--effort", "xhigh"], "custom-review", "xhigh"),
+])
+def test_review_refreshes_legacy_clean_with_checklist(lane, monkeypatch, tmp_path, capsys, options, model, effort):
     monkeypatch.setattr(lane, "ROOT", tmp_path)
     policy = lane.POLICY
     monkeypatch.setitem(policy, "read", lambda command, *args: b"" if command[1] != "merge-base" else SHA.encode())
@@ -307,6 +332,8 @@ def test_review_refreshes_legacy_clean_with_checklist(lane, monkeypatch, tmp_pat
     monkeypatch.setitem(policy, "merge", lambda *args, **kwargs: merges.append(args[2]))
 
     def codex_review(command, **kwargs):
+        assert command[command.index("-m") + 1] == model
+        assert command[command.index("-c") + 1] == f'model_reasoning_effort="{effort}"'
         prompt = command[-1]
         for term in ("blocking finding", "approval/no-send gates", "cannot be bypassed or replayed",
                      "fail closed on unreadable state", "personal data stays local", "Frozen paths and secrets",
@@ -323,13 +350,14 @@ def test_review_refreshes_legacy_clean_with_checklist(lane, monkeypatch, tmp_pat
     with ExitStack() as stack, pytest.raises(lane.Hold, match="with the safety checklist"):
         lane.review_grok(args, [job], tmp_path, stack)
     assert merges == []
-    args.merge = False
-    with ExitStack() as stack:
-        lane.review_grok(args, [job], tmp_path, stack)
-    assert len(reviews) == 4
-    assert reviews[-1] == {"head": SHA, "round": 4, "result": "CLEAN",
-                           "safety_checklist": lane.SAFETY_CHECKLIST_VERSION}
-    args.merge = True
+    lane.save(tmp_path, [job])
+    _run_cli(lane, monkeypatch, tmp_path, ["review", "10", "--checkout", str(tmp_path), *options])
+    job, = json.loads((tmp_path / "grok-runs.json").read_text())
+    assert len(job["reviews"]) == 4
+    assert job["reviews"][-1] == {"head": SHA, "round": 4, "result": "CLEAN",
+                                 "safety_checklist": lane.SAFETY_CHECKLIST_VERSION,
+                                 "model": model, "effort": effort}
+    assert capsys.readouterr().out == f"PR #10 round 4: CLEAN model={model} effort={effort}\n"
     with ExitStack() as stack:
         lane.review_grok(args, [job], tmp_path, stack)
     assert merges == [SHA]
@@ -355,7 +383,7 @@ def test_reviews_continue_and_require_a_new_head_after_findings(lane, monkeypatc
                for n in range(1, 5)]
     job = {"ticket": "HEA-123", "pr": 10, "status": "FINISHED", "paths": [CASE],
            "done_when": "Fixture passes.", "reviews": reviews}
-    args = argparse.Namespace(pr=10, checkout=tmp_path, merge=False)
+    args = argparse.Namespace(pr=10, checkout=tmp_path, merge=False, model="gpt-6.2-sol", effort="medium")
     with ExitStack() as stack, pytest.raises(lane.Hold, match="no exact-head verdict"):
         lane.review_grok(args, [job], tmp_path, stack)
     assert len(reviews) == 4
