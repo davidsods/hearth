@@ -65,13 +65,6 @@ def workspace_host(tmp_path_factory, workspace_guards):
         'sources.union(["Access controls unavailable"])',
         'sources.union(["Hearth’s engine isn’t running.", "Retry"])',
     )
-    # The one-turn preview follows the classification step without submitting a check.
-    preview_check = 'lastCheck == ["action": "say", "chat": request.chat, "text": request.text]'
-    assert source.count(preview_check) == 1
-    source = source.replace(
-        preview_check,
-        'lastCheck == ["action": "say", "phase": "classify", "chat": request.chat, "text": request.text]',
-    )
     # AppKit window creation must stay on the main thread during the icon render.
     appkit_modes = 'if ["reopen", "connect-offer",'
     assert source.count(appkit_modes) == 1

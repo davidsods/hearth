@@ -840,7 +840,7 @@ private struct Fixture: Decodable {
         }
         func reply(_ request: WorkspaceChats.OneTurnRequest) -> WorkspaceChats.OneTurnReply {
             requests.append(request)
-            precondition(lastCheck == ["action": "say", "chat": request.chat, "text": request.text],
+            precondition(lastCheck == ["action": "say", "phase": "classify", "chat": request.chat, "text": request.text],
                          "The check must see the same turn before the preview handler.")
             return .init(chat: request.chat, id: request.id, text: fixture.preview)
         }
