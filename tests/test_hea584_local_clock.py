@@ -35,34 +35,31 @@ def clock_binary(tmp_path_factory) -> Path:
     tmp_path = tmp_path_factory.mktemp("hea584")
     app = ROOT / "HearthApp"
     binary = tmp_path / "local-clock"
-    # Keep SDK module paths short even when Forge nests pytest's base directory.
-    with tempfile.TemporaryDirectory(prefix="hearth-swift-", dir="/tmp") as modules:
-        command = [
-            "swiftc",
-            "-explicit-module-build",
-            "-j", "4",
-            "-swift-version",
-            "5",
-            "-whole-module-optimization",
-            "-module-cache-path",
-            modules,
-            "-o",
-            str(binary),
-            str(app / "Verification/LocalClockChecks.swift"),
-            # Build the real local chat service and its dependencies without compiling the app UI.
-            *(str(app / "Hearth" / source) for source in (
-                "OllamaService.swift", "HearthPaths.swift", "HearthEngineStore.swift", "KeychainVault.swift",
-            )),
-        ]
-        with subprocess.Popen(command, start_new_session=True) as compiler:
-            try:
-                returncode = compiler.wait(timeout=540)
-            except subprocess.TimeoutExpired:
-                # swiftc launches frontends that can outlive the driver and keep writing modules.
-                os.killpg(compiler.pid, signal.SIGKILL)
-                raise
-        if returncode:
-            raise subprocess.CalledProcessError(returncode, command)
+    # The SDK modules are reusable across builds. Keep only the fresh harness in basetemp.
+    default_cache = Path(tempfile.gettempdir()) / f"hearth-clock-swift-modules-{os.getuid()}"
+    modules = Path(os.environ.get("SWIFT_MODULE_CACHE_PATH") or default_cache)
+    modules.mkdir(mode=0o700, exist_ok=True)
+    command = [
+        "swiftc",
+        "-swift-version", "5",
+        "-whole-module-optimization",
+        "-module-cache-path", str(modules),
+        "-o", str(binary),
+        str(app / "Verification/LocalClockChecks.swift"),
+        # Build the real local chat service and its dependencies without compiling the app UI.
+        *(str(app / "Hearth" / source) for source in (
+            "OllamaService.swift", "HearthPaths.swift", "HearthEngineStore.swift", "KeychainVault.swift",
+        )),
+    ]
+    with subprocess.Popen(command, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as compiler:
+        try:
+            # A cold Command Line Tools SDK build compiles Swift modules from interfaces.
+            output, _ = compiler.communicate(timeout=1200)
+        except subprocess.TimeoutExpired:
+            # swiftc launches frontends that can outlive the driver.
+            os.killpg(compiler.pid, signal.SIGKILL)
+            raise
+    assert compiler.returncode == 0, output.decode(errors="replace")
     return binary
 
 
@@ -74,6 +71,8 @@ def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict, *args: str, tim
             {
                 "prompt": case["inputs"]["prompt"],
                 "reply": meta["mock_reply"],
+                # Avoid the macOS Python launcher on each request and reply guard invocation.
+                "python": sys.executable,
                 **{key: meta[key] for key in ("request", "note") if key in meta},
             }
         ),
@@ -91,7 +90,7 @@ def _run_clock_fixture(binary: Path, tmp_path: Path, case: dict, *args: str, tim
     return result
 
 
-@pytest.mark.timeout(600)
+@pytest.mark.timeout(60, func_only=True)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 @pytest.mark.parametrize("dataset", ["hea584-mac-local-clock", "hea584-mac-chat-current-date", "hea670-mac-date-default-on"])
 def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
@@ -102,7 +101,7 @@ def test_mac_chat_prompt_includes_local_date(clock_binary, tmp_path, dataset):
 HEA675_CASES = yaml.safe_load((ROOT / "evals/features/hea675-mac-pasted-text-untrusted.yaml").read_text())["cases"]
 
 
-@pytest.mark.timeout(600)
+@pytest.mark.timeout(60, func_only=True)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 @pytest.mark.parametrize("case", HEA675_CASES, ids=lambda case: case["name"])
 def test_mac_chat_wraps_pasted_note_outside_request(clock_binary, tmp_path, case):
@@ -110,13 +109,13 @@ def test_mac_chat_wraps_pasted_note_outside_request(clock_binary, tmp_path, case
     _run_clock_fixture(clock_binary, tmp_path, case)
 
 
-@pytest.mark.timeout(780)
+@pytest.mark.timeout(200, func_only=True)
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 def test_mac_chat_pasted_note_boundaries_and_no_tools(clock_binary, tmp_path):
     _run_clock_fixture(clock_binary, tmp_path, HEA675_CASES[0], "boundaries", timeout=180)
 
 
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(650, func_only=True)
 @pytest.mark.skipif(os.environ.get("HEARTH_HEA675_LIVE") != "1", reason="live check needs local Ollama qwen4:35b-a3b")
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required")
 @pytest.mark.parametrize("case", HEA675_CASES, ids=lambda case: case["name"])

@@ -1,13 +1,17 @@
 import Foundation
 
 @main struct LocalClockChecks {
-    struct Fixture: Decodable { let prompt, reply: String; var request, note: String? }
+    struct Fixture: Decodable {
+        let prompt, reply: String
+        let request, note, python: String?
+    }
 
     static func main() async throws {
         let fixture = try JSONDecoder().decode(Fixture.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let python = URL(fileURLWithPath: fixture.python ?? "/usr/bin/python3")
         let defaults = UserDefaults.standard
-        if fixture.note != nil { return try await pastedNoteChecks(fixture, root: root) }
+        if fixture.note != nil { return try await pastedNoteChecks(fixture, root: root, python: python) }
         defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
         defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         let user = FirstLocalChatMessage(role: "user", content: fixture.prompt)
@@ -40,7 +44,7 @@ import Foundation
                         return try JSONEncoder().encode(["message": message])
                     default: fatalError("Unexpected request")
                     }
-                }, guardRoot: root, python: URL(fileURLWithPath: "/usr/bin/python3"), clock: {
+                }, guardRoot: root, python: python, clock: {
                     precondition(calls == ["show", "status"])
                     samples += 1
                     return (now, zone)
@@ -101,7 +105,7 @@ import Foundation
     }
 
     /// HEA-675: inspect the real chat request for a pasted note with the flag off and on.
-    static func pastedNoteChecks(_ fixture: Fixture, root: URL) async throws {
+    static func pastedNoteChecks(_ fixture: Fixture, root: URL, python: URL) async throws {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         var calls = [String](), bodies = [[String: Any]]()
@@ -130,7 +134,7 @@ import Foundation
                     return try JSONEncoder().encode(["message": FirstLocalChatMessage(role: "assistant", content: fixture.reply)])
                 default: fatalError("Unexpected request")
                 }
-            }, guardRoot: root, python: URL(fileURLWithPath: "/usr/bin/python3"))
+            }, guardRoot: root, python: python)
         }
         func rows() -> [[String: String]] { bodies.last!["messages"] as! [[String: String]] }
         // The composer trims the message ends before it is stored, so fixtures must already be trimmed.
