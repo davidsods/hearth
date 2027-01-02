@@ -354,6 +354,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-87",
     ),
     FlagSpec(
+        "HEARTH_NB_PHOTO_APPLE_VISION_DISABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-686",
+        description="Disable Apple Vision fallback for photo transcription.",
+    ),
+    FlagSpec(
         "HEARTH_NB_PHOTO_OCR_PERSIST",
         FlagKind.OPT_IN_STRICT,
         False,

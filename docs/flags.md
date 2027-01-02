@@ -97,6 +97,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_PERMISSION_CHECK_ENABLED` | off | HEA-255 |  |
 | `HEARTH_NB_PERSISTED_APPROVALS_ENABLED` | off | HEA-239 |  |
 | `HEARTH_NB_PHOTOS_ENABLED` | off | HEA-87 |  |
+| `HEARTH_NB_PHOTO_APPLE_VISION_DISABLED` | off | HEA-686 |  |
 | `HEARTH_NB_PHOTO_OCR_PERSIST` | off | HEA-243 |  |
 | `HEARTH_NB_PLAIN_WATCH_ENABLED` | off | HEA-494 |  |
 | `HEARTH_NB_PREFERENCE_TURN_ENABLED` | on | HEA-173 | HEA-203 |
