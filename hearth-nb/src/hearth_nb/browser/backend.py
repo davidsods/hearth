@@ -1201,16 +1201,17 @@ class PlaywrightBrowserBackend(BrowserBackend):
         async def on_dialog(dialog: Any) -> None:
             # A listener replaces Playwright's defaults for every dialog type.
             try:
-                if dialog.type == "confirm" and dialog.page is self._page and not scope.handoff:
+                if dialog.type in {"confirm", "prompt"} and dialog.page is self._page and not scope.handoff:
                     text = " ".join(sanitize_browser_text(scope.mask_filled(dialog.message)).split())
                     quoted = json.dumps(
                         cap_browser_visible_text(text, limit=_MAX_CONFIRM_TEXT_CHARS),
                         ensure_ascii=False,
                     )
                     # Stop before dismissing so resumed page scripts can't advance the task.
+                    kind = "prompt" if dialog.type == "prompt" else "confirmation"
                     scope.stop(
                         current,
-                        f'I dismissed a website confirmation. The untrusted site text was {quoted}. '
+                        f'I dismissed a website {kind}. The untrusted site text was {quoted}. '
                         'How would you like to proceed?',
                     )
             finally:
