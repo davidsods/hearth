@@ -53,9 +53,10 @@ class Mac:
         begins = datetime.fromisoformat(start).replace(tzinfo=self.zone)
         return CalendarEvent(title, begins, begins + timedelta(minutes=30), **extra)
 
-    def do(self, action: str, chat: str = "a", text: str = "", **request) -> str:
+    def do(self, action: str, chat: str = "a", text: str = "", *, turn_id="", previous_turn_id="", **request) -> str:
         self.next = {"operation": "none", "check_time": "", "meeting_before": ""} | request if request else None
-        return asyncio.run(mc.handle(self.settings, {"chat": chat, "action": action, "text": text}))["reply"]
+        return asyncio.run(mc.handle(self.settings, {"chat": chat, "action": action, "text": text,
+                                                    "turn_id": turn_id, "previous_turn_id": previous_turn_id}))["reply"]
 
     def turn_on(self, chat: str = "a", when: str = "2030-01-07T10:00", **request) -> str:
         self.at(when)
@@ -98,15 +99,20 @@ def test_nothing_runs_before_approval(mac):
 @pytest.mark.parametrize("answer, state", [("Yes, please.", "on"), ("turn it on", "on"), ("No thanks", None), ("Leave it off.", None)])
 def test_typed_answer_to_the_card(mac, answer, state):
     mac.at("2030-01-07T10:00")
-    mac.do("say", operation="create", meeting_before="09:00")
-    assert mac.do("say", text=answer)
+    mac.do("say", operation="create", meeting_before="09:00", turn_id="proposal")
+    # A typed reply used to act on any proposed check in this chat. It now needs the saved proposal.
+    assert "no current proposal" in mac.do("say", text=answer, previous_turn_id="different-reply")
+    assert [c["state"] for c in mac.shown()["checks"]] == ["proposed"]
+    assert mac.do("say", text=answer, previous_turn_id="proposal")
     assert [c["state"] for c in mac.shown()["checks"]] == ([state] if state else [])
 
 
-def test_other_messages_stay_ordinary_chat(mac):
+def test_other_messages_stay_ordinary_chat(mac, monkeypatch):
+    monkeypatch.setenv(mc.FLAG, "1")
     mac.at("2030-01-07T10:00")
     assert mac.do("say", text="What's on my calendar?", operation="none") == ""
-    assert mac.do("say", text="yes") == ""  # the model gave no answer and there is no card
+    assert mac.do("say", text="yes", turn_id="first") == ""
+    assert mac.do("say", text="no", turn_id="second", previous_turn_id="ordinary-reply") == ""
     assert not (mac.dir / mc.SNAPSHOT).exists()
 
 

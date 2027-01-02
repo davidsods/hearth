@@ -330,6 +330,153 @@ def seed_confirmed_reminders(conn, other_chat, task, other_task):
     ])
 
 
+def run_typed_reminder_helper():
+    """Native harness subprocess, using the same helper and scheduler as the app."""
+    import sys
+
+    from hearth_nb import mac_checks
+    from hearth_nb.app import load_settings
+
+    payload = sys.stdin.read()
+    day, hour = map(int, sys.argv[1:])
+    now = datetime(2030, 1, day, hour, tzinfo=mac_checks.local_zone())
+    with patch.object(mac_checks, "clock", now.timestamp):
+        if json.loads(payload) is None:
+            mac_checks.tick(load_settings())
+            print("{}")
+        else:
+            print(mac_checks.run_cli(payload))
+
+
+async def replay_typed_reminder(data_dir, script, settings):
+    import sqlite3
+    from contextlib import closing
+    from uuid import uuid4
+
+    import httpx
+
+    from hearth_nb import mac_checks
+    from hearth_nb.settings import reload_settings
+    from hearth_nb.store.db import drop_hearth_db_handle
+
+    db = data_dir / "hearth.db"
+    settings = replace(settings, data_dir=data_dir, ollama_base_url="http://localhost:1")
+    first, other, calendar_chat = "first", "other", "calendar"
+    scopes = data_dir / "connection-scopes.json"
+    chosen = json.dumps({"calendar": {"id": "synthetic", "label": "Test calendar"}})
+    early = "Tell me the night before if my first meeting starts before 9 AM"
+    change = "Check for the early meeting at 8 PM instead"
+    incomplete = "Tell me the night before if my first meeting starts early"
+
+    async def classify(_transport, request):
+        prompt = json.loads(request.content)["messages"][-1]["content"].split("Message: ", 1)[-1]
+        fields = {
+            early: ("create", "", "09:00"),
+            change: ("change", "20:00", ""),
+            incomplete: ("create", "", ""),
+        }
+        operation, check_time, cutoff = fields.get(prompt, ("none", "", ""))
+        return httpx.Response(200, json={"message": {"content": json.dumps({
+            "operation": operation, "check_time": check_time, "meeting_before": cutoff,
+        })}})
+    previous = {}
+    now = datetime(2030, 1, 10, 8, tzinfo=mac_checks.local_zone())
+
+    async def say(text, chat=first, *, preceding=None):
+        turn = str(uuid4())
+        payload = {"action": "say", "chat": chat, "text": text, "turn_id": turn,
+                   "previous_turn_id": previous.get(chat) if preceding is None else preceding}
+        result = await mac_checks.handle(settings, payload)
+        previous[chat] = turn
+        return result["reply"]
+
+    def saved():
+        with closing(sqlite3.connect(db)) as conn:
+            return {chat: json.loads(body) for chat, body in
+                    conn.execute("SELECT chat, body FROM mac_weekday_reminders")}
+
+    def updates():
+        mac_checks.tick(settings)
+        mac_checks.tick(settings)
+        return json.loads((data_dir / mac_checks.SNAPSHOT).read_text())["updates"]
+
+    with (patch.dict(os.environ, {"HEARTH_DATA_DIR": str(data_dir), "HEARTH_HEARTH_DB": str(db),
+                                  "HEARTH_NB_CONNECTION_SCOPES": "1", mac_checks.FLAG: "1"}),
+          patch.object(httpx.AsyncHTTPTransport, "handle_async_request", classify),
+          patch.object(mac_checks, "clock", lambda: now.timestamp())):
+        reload_settings()
+        try:
+            assert "What time" in await say("Remind me on weekdays to " + script["task"])
+            proposal = await say(script["request"])
+            assert "9:00 AM" in proposal and script["task"] in proposal and "Say yes" in proposal
+            first_proposal = previous[first]
+            pending = saved()
+            assert pending[first]["state"] == "pending"
+            assert await say("yes", other, preceding=first_proposal) == ""
+            assert "no confirmed reminder" in (await say("list reminders")).lower()
+            assert "no current proposal" in (await say("yes")).lower()
+            assert saved() == pending
+            assert updates() == []
+            assert "short task" in await say("Remind me on weekdays at 9 AM")
+            assert "no current proposal" in (await say("yes")).lower()
+
+            scopes.write_text(chosen)
+            assert "weekday reminder is waiting" in await say(early)
+            assert "no current proposal" in (await say("yes")).lower()
+            assert saved() == pending
+
+            assert "off until" in await say(early, calendar_chat)
+            assert "early-meeting check is waiting" in await say(script["request"], calendar_chat)
+            assert "no current proposal" in (await say("yes", calendar_chat)).lower()
+            assert "off until" in await say(early, calendar_chat)
+            assert "How early" in await say(incomplete, calendar_chat)
+            assert "no current proposal" in (await say("yes", calendar_chat)).lower()
+            assert "off until" in await say(early, calendar_chat)
+            scopes.write_text("{}")
+            assert "Choose a calendar" in await say(early, calendar_chat)
+            scopes.write_text(chosen)
+            assert "no current proposal" in (await say("yes", calendar_chat)).lower()
+            shown = json.loads((data_dir / mac_checks.SNAPSHOT).read_text())
+            assert [(check["chat"], check["state"]) for check in shown["checks"]] == [(calendar_chat, "proposed")]
+            assert saved() == pending
+
+            assert "off until" in await say(early, calendar_chat)
+            assert "It's on" in await say("yes", calendar_chat)
+            assert "Say yes" in await say(script["request"], calendar_chat)
+            assert "Updated" in await say(change, calendar_chat)
+            assert "no current proposal" in (await say("yes", calendar_chat)).lower()
+            assert saved()[calendar_chat]["state"] == "pending"
+            assert "removed" in (await mac_checks.handle(settings, {
+                "action": "remove", "chat": calendar_chat,
+            }))["reply"]
+            assert "Say yes" in await say(script["request"], calendar_chat)
+            assert "left the reminder off" in await say("no", calendar_chat)
+
+            assert "Say yes" in await say(script["request"])
+            approved_proposal = previous[first]
+            assert "confirmed" in (await say("yes")).lower()
+            confirmed = saved()
+            assert set(confirmed) == {first} and confirmed[first]["state"] == "confirmed"
+            assert await say("yes", preceding=approved_proposal) == ""
+            assert saved() == confirmed
+            assert "already has" in await say("Remind me on weekdays at 10 AM to stretch")
+            assert await say("yes") == ""
+            assert saved() == confirmed
+
+            now = now.replace(hour=9)
+            sent = updates()
+            assert [(row["chat"], row["text"]) for row in sent] == [(first, f"Reminder: {script['task']}")]
+            assert script["task"] in await say("list reminders")
+            assert "Stopped" in await say("stop reminder " + script["task"])
+            assert "no confirmed reminder" in (await say("list reminders")).lower()
+            assert saved() == {}
+            now += timedelta(days=1)
+            assert updates() == sent
+        finally:
+            drop_hearth_db_handle(db)
+    reload_settings()
+
+
 async def replay_reminder_controls(data_dir, script, settings):
     import sqlite3
     from contextlib import ExitStack, closing
@@ -419,6 +566,13 @@ async def replay_reminder_controls(data_dir, script, settings):
 
 @contextmanager
 def use_mac_checks_eval_fixture(metadata, work_dir):
+    if typed := metadata.get("mac_typed_reminder"):
+        async def replay(settings):
+            with TemporaryDirectory(dir=work_dir) as directory:
+                await replay_typed_reminder(Path(directory), typed, settings)
+
+        yield replay
+        return
     if controls := metadata.get("mac_reminder_controls"):
         async def replay(settings):
             with TemporaryDirectory(dir=work_dir) as directory:

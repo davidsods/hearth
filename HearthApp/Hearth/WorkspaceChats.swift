@@ -422,11 +422,17 @@ final class WorkspaceChats {
                 chats[index].modelLoading = loaded == false
             }
             async let _: Void = watchModelLoading(model, at: index)
+            let turn = UUID().uuidString
             var checkResponse: String?
             if checksEnabledAtSend {
-                checkResponse = try? await runtime.run([
-                    "chat": key(id), "action": "say", "phase": "classify", "text": content,
-                ])
+                var checkInput = [
+                    "chat": key(id), "action": "say", "phase": "classify", "text": content, "turn_id": turn,
+                ]
+                if let previous = try? FirstLocalChatHistory.read(from: id, vault: vault).last,
+                   previous.role == "assistant" {
+                    checkInput["previous_turn_id"] = previous.checkTurn
+                }
+                checkResponse = try? await runtime.run(checkInput)
             }
             if let response = checkResponse, !response.isEmpty {
                 try Task.checkCancellation()
@@ -440,11 +446,11 @@ final class WorkspaceChats {
                         chats[index].error = "The check change is unconfirmed. Review the check’s status before trying again."
                         throw URLError(.cannotDecodeContentData)
                     }
-                    return FirstLocalChatMessage(role: "assistant", content: answer)
+                    return FirstLocalChatMessage(role: "assistant", content: answer, checkTurn: turn)
                 }
                 await refreshChecks()
                 try Task.checkCancellation()
-                return FirstLocalChatMessage(role: "assistant", content: response)
+                return FirstLocalChatMessage(role: "assistant", content: response, checkTurn: turn)
             } else {
                 try Task.checkCancellation()
                 if oneTurnEnabled, checkResponse == "" {

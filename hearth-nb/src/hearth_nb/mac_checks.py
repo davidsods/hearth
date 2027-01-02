@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -46,6 +47,8 @@ _MAX_TEXT = 2000
 _YES = {"yes", "yes please", "ok", "okay", "sure", "turn it on", "turn on", "yes turn it on"}
 _NO = {"no", "no thanks", "leave it off", "not now", "cancel"}
 _CHOOSE_CALENDAR = "Choose a calendar for Hearth in Connections, then ask me again. Nothing is turned on yet."
+_NO_PROPOSAL = "There is no current proposal to answer in this chat. Ask for it again to review it."
+_WEEKDAYS = r"(?:on weekdays|every weekday|weekdays)"
 _CALENDAR_CHANGED = "The calendar chosen in Connections changed. Resume this check to use the new one."
 _TIME = r"^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?$"
 clock = time.time
@@ -66,6 +69,7 @@ class _WeekdayReminder(BaseModel):
     task: str = Field(min_length=1)
     at: str = Field(min_length=5, pattern=_TIME)
     next_day: date
+    proposal_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,7 @@ class Check:
     done_day: str = ""
     retry_at: float = 0
     note: str = ""
+    proposal_id: str = ""
 
 
 def enabled() -> bool:
@@ -152,6 +157,43 @@ def _rule(check: Check) -> str:
     return f"I'll look at {check.calendar} every day at {_spoken(check.at)} and tell you here if your first meeting the next day starts before {_spoken(check.before)}."
 
 
+def _check_body(check: Check) -> str:
+    body = asdict(check)
+    if not check.proposal_id:
+        del body["proposal_id"]
+    return json.dumps(body)
+
+
+def _weekday_request(text: str) -> tuple[str, str] | None:
+    """Read explicit weekday requests and leave missing or ambiguous fields empty."""
+    request = re.fullmatch(r"(?:please )?remind me (.+)", " ".join(text.split()), re.I)
+    if not request:
+        return None
+    body = request[1].rstrip(" .!?")
+    for pattern in (
+        rf"{_WEEKDAYS}(?: at (?P<time>.+?))?(?: to(?: (?P<task>.+))?)?",
+        rf"at (?P<time>.+?) {_WEEKDAYS}(?: to (?P<task>.+))?",
+        rf"to (?P<task>.+?) at (?P<time>.+?) {_WEEKDAYS}",
+        rf"to (?P<task>.+?) {_WEEKDAYS}(?: at (?P<time>.+))?",
+    ):
+        request = re.fullmatch(pattern, body, re.I)
+        if request:
+            break
+    else:
+        return None
+    time_text, task = request["time"], request["task"]
+    match = re.fullmatch(r"(\d{1,2})(?::([0-5][0-9]))?\s*(am|pm)?", time_text or "", re.I | re.ASCII)
+    at = ""
+    if match:
+        hour, minute, period = match.groups()
+        value = int(hour)
+        if period and 1 <= value <= 12:
+            at = f"{value % 12 + 12 * (period.lower() == 'pm'):02d}:{minute or '00'}"
+        elif not period and minute and value < 24:
+            at = f"{value:02d}:{minute}"
+    return at, task or ""
+
+
 class CheckStore:
     def __init__(self, data_dir: Path) -> None:
         self._path = Path(data_dir) / SNAPSHOT
@@ -179,11 +221,11 @@ class CheckStore:
         return [Check(**json.loads(row["body"])) for row in self._rows("SELECT body FROM mac_checks ORDER BY chat")]
 
     def save(self, check: Check) -> None:
-        self._write("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, json.dumps(asdict(check))))
+        self._write("INSERT OR REPLACE INTO mac_checks VALUES (?,?)", (check.chat, _check_body(check)))
 
     def add(self, check: Check) -> bool:
         return self._write("INSERT OR IGNORE INTO mac_checks VALUES (?,?)",
-                           (check.chat, json.dumps(asdict(check)))) == 1
+                           (check.chat, _check_body(check))) == 1
 
     def remove(self, chat: str) -> None:
         self._write("DELETE FROM mac_checks WHERE chat=?", (chat,))
@@ -197,7 +239,7 @@ class CheckStore:
         ``steps`` are fixed words for the Debug panel (HEA-510), never what the calendar or the update said."""
         with self._db.lock, self._db.conn as conn:
             changed = conn.execute("UPDATE mac_checks SET body=? WHERE chat=? AND body=?",
-                                   (json.dumps(asdict(after)), before.chat, json.dumps(asdict(before)))).rowcount
+                                   (_check_body(after), before.chat, _check_body(before))).rowcount
             if not changed:
                 steps = [step for step in steps if step[0] == "source"] + [("decision", "superseded")]
             elif text:
@@ -209,17 +251,59 @@ class CheckStore:
     def _ensure_reminders(self) -> None:
         self._write("CREATE TABLE IF NOT EXISTS mac_weekday_reminders (chat TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL)")
 
-    def reminder_reply(self, chat: str, target: str | None) -> str:
+    def reminder(self, chat: str) -> tuple[_WeekdayReminder | None, str]:
         self._ensure_reminders()
         rows = self._rows("SELECT body FROM mac_weekday_reminders WHERE chat=?", (chat,))
-        reminder = None
-        if rows:
-            body = rows[0]["body"]
-            try:
-                reminder = _WeekdayReminder.model_validate_json(body)
-            except ValueError:
-                pass
+        body = rows[0]["body"] if rows else ""
+        try:
+            return _WeekdayReminder.model_validate_json(body), body
+        except ValueError:
+            return None, body
 
+    def propose_reminder(self, chat: str, reminder: _WeekdayReminder) -> bool:
+        return bool(self._write(
+            """INSERT INTO mac_weekday_reminders (chat, body)
+               SELECT ?, ? WHERE NOT EXISTS (
+                   SELECT 1 FROM mac_checks WHERE chat=? AND json_extract(body, '$.state')='proposed')
+               ON CONFLICT(chat) DO UPDATE SET body=excluded.body
+               WHERE json_extract(CASE WHEN json_valid(body) THEN body END, '$.state')='pending'""",
+            (chat, reminder.model_dump_json(), chat),
+        ))
+
+    def propose_check(self, check: Check) -> bool:
+        self._ensure_reminders()
+        return bool(self._write(
+            """INSERT INTO mac_checks (chat, body)
+               SELECT ?, ? WHERE NOT EXISTS (
+                   SELECT 1 FROM mac_weekday_reminders WHERE chat=?
+                   AND json_extract(CASE WHEN json_valid(body) THEN body END, '$.state')='pending')
+               ON CONFLICT(chat) DO UPDATE SET body=excluded.body
+               WHERE json_extract(body, '$.state')='proposed'""",
+            (check.chat, _check_body(check), check.chat),
+        ))
+
+    def answer_reminder(
+        self, chat: str, reminder: _WeekdayReminder, body: str, approve: bool, now: datetime,
+    ) -> str:
+        if not approve:
+            removed = self._write("DELETE FROM mac_weekday_reminders WHERE chat=? AND body=?", (chat, body))
+            return "OK, I left the reminder off." if removed else _NO_PROPOSAL
+        confirmed = reminder.model_copy(update={
+            "state": "confirmed", "proposal_id": "",
+            "next_day": date.fromisoformat(next_weekday_slot(now, reminder.at)),
+        })
+        changed = self._write("UPDATE mac_weekday_reminders SET body=? WHERE chat=? AND body=?",
+                              (confirmed.model_dump_json(), chat, body))
+        return "Weekday reminder confirmed." if changed else _NO_PROPOSAL
+
+    def answer_check(self, before: Check, after: Check | None) -> bool:
+        if after is None:
+            return bool(self._write("DELETE FROM mac_checks WHERE chat=? AND body=?", (before.chat, _check_body(before))))
+        return bool(self._write("UPDATE mac_checks SET body=? WHERE chat=? AND body=?",
+                                (_check_body(after), before.chat, _check_body(before))))
+
+    def reminder_reply(self, chat: str, target: str | None) -> str:
+        reminder, body = self.reminder(chat)
         if target is None:
             if reminder is None or reminder.state != "confirmed":
                 return "There is no confirmed reminder in this chat."
@@ -317,7 +401,7 @@ async def handle(settings: Any, payload: dict) -> dict:
         return {"ideas": [idea.model_dump() for idea in ideas]}
     chat = payload["chat"]
     if action in ("classify", "say"):
-        result = await _classify(settings, str(chat or ""), str(payload.get("text") or ""))
+        result = await _classify(settings, chat, payload)
         if submission := result.get("submission"):
             if action == "classify" or payload.get("phase") == "classify":
                 # The native runtime carries either a complete reply or the structured
@@ -375,41 +459,71 @@ async def handle(settings: Any, payload: dict) -> dict:
     return {"reply": reply, "outcome": outcome} if card_action else {"reply": reply}
 
 
-def _read_check(data_dir: Path, chat: str) -> Check | None:
+def _read_body(data_dir: Path, chat: str, table: Literal["mac_checks", "mac_weekday_reminders"]) -> str:
     # The normal store runs migrations and creates tables on open. Classification
     # must leave existing checks alone and must not initialize a new store.
     path = resolve_hearth_db_path(data_dir)
     if not path.is_file():
-        return None
+        return ""
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mac_checks'").fetchone():
-            return None
-        row = conn.execute("SELECT body FROM mac_checks WHERE chat=?", (chat,)).fetchone()
-    return Check(**json.loads(row[0])) if row else None
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            return ""
+        row = conn.execute(f"SELECT body FROM {table} WHERE chat=?", (chat,)).fetchone()
+    return row[0] if row else ""
 
 
-async def _classify(settings: Any, chat: str, text: str) -> dict:
-    words = " ".join(text.casefold().split())
-    listing = words in {"list reminders", "list my reminders"}
+async def _classify(settings: Any, chat: Any, payload: dict) -> dict:
+    text = str(payload.get("text") or "")
+    controls = " ".join(text.casefold().split())
+    listing = controls in {"list reminders", "list my reminders"}
     stop = "stop reminder"
-    if listing or words == stop or words.startswith(stop + " "):
+    turn_id = payload.get("turn_id")
+    turn_id = turn_id if isinstance(turn_id, str) else ""
+    reminder_request = _weekday_request(text)
+    if listing or controls == stop or controls.startswith(stop + " ") or reminder_request is not None:
         if not _reminders_enabled():
             return {"reply": "Weekday reminders are off."}
-        if not chat.strip():
+        if not isinstance(chat, str) or not chat.strip():
             return {"reply": "Open a saved chat to manage its reminders."}
+        if reminder_request is not None:
+            at, task = reminder_request
+            return {"reply": "", "submission": {
+                "operation": "propose_reminder", "at": at, "task": task, "turn_id": turn_id,
+            }}
         operation = "list_reminders" if listing else "stop_reminder"
-        return {"reply": "", "submission": {"operation": operation, "target": words[len(stop):].strip()}}
+        return {"reply": "", "submission": {"operation": operation, "target": controls[len(stop):].strip()}}
 
-    check = _read_check(settings.data_dir, chat)
+    chat = str(chat or "")
+    body = _read_body(settings.data_dir, chat, "mac_checks")
+    check = Check(**json.loads(body)) if body else None
     words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
-    if check is not None and check.state == "proposed" and words in _YES | _NO:
-        operation = "approve" if words in _YES else "decline"
-        return {"reply": "", "submission": {"operation": operation, "proposal": json.dumps(asdict(check))}}
+    if words in _YES | _NO:
+        previous = payload.get("previous_turn_id")
+        reminder = None
+        if _reminders_enabled():
+            body = _read_body(settings.data_dir, chat, "mac_weekday_reminders")
+            if body:
+                try:
+                    reminder = _WeekdayReminder.model_validate_json(body)
+                except ValueError:
+                    pass
+        pending_reminder = reminder is not None and reminder.state == "pending"
+        if pending_reminder and previous and reminder.proposal_id == previous:
+            operation = "approve_reminder" if words in _YES else "decline_reminder"
+            return {"reply": "", "submission": {"operation": operation, "previous_turn_id": previous}}
+        if check is not None and check.state == "proposed":
+            if previous and check.proposal_id == previous:
+                operation = "approve" if words in _YES else "decline"
+                return {"reply": "", "submission": {
+                    "operation": operation, "proposal": _check_body(check), "previous_turn_id": previous,
+                }}
+            return {"reply": _NO_PROPOSAL}
+        return {"reply": _NO_PROPOSAL if pending_reminder else ""}
 
     request = await _read(settings, text, check)
     if request is None or request.operation == "none":
         return {"reply": ""}
-    return {"reply": "", "submission": request.model_dump()}
+    return {"reply": "", "submission": {**request.model_dump(), "turn_id": turn_id}}
 
 
 def _submit(settings: Any, chat: str, payload: dict) -> dict:
@@ -418,11 +532,10 @@ def _submit(settings: Any, chat: str, payload: dict) -> dict:
     if not chat.strip():
         return {"reply": "Open a saved chat to manage its checks."}
     action = payload.get("operation")
-    if action in ("list_reminders", "stop_reminder"):
+    if action in ("list_reminders", "stop_reminder", "propose_reminder", "approve_reminder", "decline_reminder"):
         if not _reminders_enabled():
             return {"reply": "Weekday reminders are off."}
-        target = None if action == "list_reminders" else str(payload.get("target", ""))
-        return {"reply": CheckStore(settings.data_dir).reminder_reply(chat, target)}
+        return {"reply": _submit_reminder(CheckStore(settings.data_dir), chat, action, payload)}
 
     request = None
     if action not in ("approve", "decline"):
@@ -432,18 +545,56 @@ def _submit(settings: Any, chat: str, payload: dict) -> dict:
     now = datetime.fromtimestamp(clock(), local_zone())
     store = CheckStore(settings.data_dir)
     check = store.get(chat)
-    if request is None and (check is None or check.state != "proposed"
-                            or payload.get("proposal") != json.dumps(asdict(check))):
-        return {"reply": "This check changed. Review it before trying again."}
-    if request is not None and request.operation in ("create", "change"):
-        return {"reply": _set(store, chat, check, request, now)}
-    reply, _ = _apply(store, chat, check, action, now)
+    if request is None:
+        previous = payload.get("previous_turn_id")
+        if (check is None or check.state != "proposed" or not previous or check.proposal_id != previous
+                or payload.get("proposal") != _check_body(check)):
+            return {"reply": "This check changed. Review it before trying again."}
+    elif request.operation in ("create", "change"):
+        turn_id = payload.get("turn_id")
+        return {"reply": _set(store, chat, check, request, now, turn_id if isinstance(turn_id, str) else "")}
+    reply, _ = _apply(store, chat, check, action, now, typed=request is None)
     store.publish(now)
     return {"reply": reply}
 
 
-def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime) -> str:
-    before = request.meeting_before or (check.before if check else "")
+def _submit_reminder(store: CheckStore, chat: str, action: str, payload: dict) -> str:
+    if action in ("list_reminders", "stop_reminder"):
+        target = None if action == "list_reminders" else str(payload.get("target", ""))
+        return store.reminder_reply(chat, target)
+
+    now = datetime.fromtimestamp(clock(), local_zone())
+    reminder, body = store.reminder(chat)
+    if action in ("approve_reminder", "decline_reminder"):
+        previous = payload.get("previous_turn_id")
+        if reminder is None or reminder.state != "pending" or not previous or reminder.proposal_id != previous:
+            return _NO_PROPOSAL
+        return store.answer_reminder(chat, reminder, body, action == "approve_reminder", now)
+
+    if reminder is not None and reminder.state == "confirmed":
+        return "This chat already has a weekday reminder. Stop it before making another."
+    check = store.get(chat)
+    if check is not None and check.state == "proposed":
+        return "An early-meeting check is waiting for approval. Review or decline it first."
+    at = payload.get("at")
+    if not isinstance(at, str) or not at or not re.fullmatch(_TIME, at):
+        return "What time on weekdays? Include AM or PM, or use a time like 17:30."
+    task = " ".join(redact_reply(str(payload.get("task") or "")).split())
+    if not task or len(task) > 120:
+        return "What should I remind you to do? Use a short task."
+    turn_id = payload.get("turn_id")
+    reminder = _WeekdayReminder(
+        state="pending", task=task, at=at, next_day=now.date(),
+        proposal_id=turn_id if isinstance(turn_id, str) else "",
+    )
+    if not store.propose_reminder(chat, reminder):
+        return "A check or reminder is already waiting or active in this chat."
+    return f"I can remind you here on weekdays at {_spoken(at)} to {task}. Say yes to confirm."
+
+
+def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime, turn_id: str) -> str:
+    active = check is not None and check.state != "proposed"
+    before = request.meeting_before or (check.before if active and check else "")
     if before in ("", "00:00"):
         return "How early is early? For example: \"if my first meeting starts before 9 AM\". Nothing is turned on yet."
     if check is not None and check.state != "proposed":
@@ -457,14 +608,18 @@ def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, n
     calendar_id, label = _chosen_calendar()
     if not calendar_id:
         return _CHOOSE_CALENDAR
-    check = Check(chat, "proposed", request.check_time or (check.at if check else _DEFAULT_AT), before, calendar_id, label)
-    store.save(check)
+    if (reminder := store.reminder(chat)[0]) and reminder.state == "pending":
+        return "A weekday reminder is waiting for approval. Ask for that reminder again to review it first."
+    check = Check(chat, "proposed", request.check_time or (check.at if check else _DEFAULT_AT),
+                  before, calendar_id, label, proposal_id=turn_id)
+    if not store.propose_check(check):
+        return "A check or reminder is already waiting or active in this chat."
     store.publish(now)
     return f"Here's the check I'd set up. {_rule(check)} If nothing starts that early, I'll stay quiet. It's off until you turn it on."
 
 
 def _apply(
-    store: CheckStore, chat: str, check: Check | None, action: str, now: datetime,
+    store: CheckStore, chat: str, check: Check | None, action: str, now: datetime, *, typed: bool = False,
 ) -> tuple[str, Literal["changed", "unchanged"]]:
     if check is None:
         return "There's no check in this chat. Tell me what you'd like a heads-up about.", "unchanged"
@@ -477,15 +632,27 @@ def _apply(
         if not calendar_id:
             return _CHOOSE_CALENDAR, "unchanged"
         if action == "approve" and calendar_id != check.calendar_id:
-            check = replace(check, calendar_id=calendar_id, calendar=label)
-            store.save(check)
-            return f"Your calendar choice changed, so please look again. {_rule(check)} It's off until you turn it on.", "changed"
+            revised = replace(check, calendar_id=calendar_id, calendar=label, proposal_id="")
+            if typed:
+                if not store.answer_check(check, revised):
+                    return _NO_PROPOSAL, "unchanged"
+            else:
+                store.save(revised)
+            return f"Your calendar choice changed, so please look again. {_rule(revised)} It's off until you turn it on.", "changed"
         first = check.state == "proposed"
-        check = _scheduled(replace(check, state="on", calendar_id=calendar_id, calendar=label), now)
-        store.save(check)
-        return f"It's on. {'First' if first else 'Next'} check: {_next_line(check, now)}, using {check.calendar}.", "changed"
+        scheduled = _scheduled(replace(check, state="on", calendar_id=calendar_id, calendar=label, proposal_id=""), now)
+        if typed:
+            if not store.answer_check(check, scheduled):
+                return _NO_PROPOSAL, "unchanged"
+        else:
+            store.save(scheduled)
+        return f"It's on. {'First' if first else 'Next'} check: {_next_line(scheduled, now)}, using {scheduled.calendar}.", "changed"
     if action == "decline" and check.state == "proposed":
-        store.remove(chat)
+        if typed:
+            if not store.answer_check(check, None):
+                return _NO_PROPOSAL, "unchanged"
+        else:
+            store.remove(chat)
         return "OK, I left it off.", "changed"
     if action == "remove":
         store.remove(chat)
