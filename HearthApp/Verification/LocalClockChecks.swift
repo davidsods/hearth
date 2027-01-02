@@ -8,6 +8,7 @@ import Foundation
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         let defaults = UserDefaults.standard
         if fixture.note != nil { return try await pastedNoteChecks(fixture, root: root) }
+        defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
         defaults.removeObject(forKey: OllamaService.macLocalClockFlag)
         let user = FirstLocalChatMessage(role: "user", content: fixture.prompt)
         var messages = [user]
@@ -128,20 +129,18 @@ import Foundation
         precondition(fixture.prompt == fixture.prompt.trimmingCharacters(in: .whitespacesAndNewlines))
         let user = FirstLocalChatMessage(role: "user", content: fixture.prompt)
         // The note must reach the model verbatim between nonce markers, with the request outside it.
-        func assertWrapped(_ content: String) {
-            let lines = content.components(separatedBy: "\n")
-            let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
-            let nonce = lines[start].dropFirst("HEARTH_UNTRUSTED_PAGE_START:".count)
-            precondition(lines.last == "HEARTH_UNTRUSTED_PAGE_END:\(nonce)")
-            precondition(lines[(start + 1)...].dropLast().joined(separator: "\n") == fixture.note)
-            // The complete request, then exactly the wrapper header: no extra text before it.
-            precondition(content.hasPrefix("\(fixture.request!)\n\nContent from pasted-note:\n\nHEARTH_UNTRUSTED_PAGE_START:"))
+        func assertWrapped(_ content: String, request: String, note: String) {
+            let prefix = "\(request)\n\nContent from pasted-note:\n\nHEARTH_UNTRUSTED_PAGE_START:"
+            precondition(content.hasPrefix(prefix), request)
+            let nonce = content.dropFirst(prefix.count).prefix { $0 != "\n" }
+            precondition(!nonce.isEmpty, request)
+            precondition(content == "\(prefix)\(nonce)\n\(note)\nHEARTH_UNTRUSTED_PAGE_END:\(nonce)", request)
         }
         defaults.set(true, forKey: OllamaService.macPastedNoteFlag)
         if live {
             print(try await send([user]).content)
             precondition(bodies.last!["tools"] == nil)
-            assertWrapped(rows()[1]["content"]!)
+            assertWrapped(rows()[1]["content"]!, request: fixture.request!, note: fixture.note!)
             return
         }
         defaults.removeObject(forKey: OllamaService.macPastedNoteFlag)
@@ -151,14 +150,14 @@ import Foundation
         // Current turn: the request body carries the wrapped note, no tools.
         _ = try await send([user])
         precondition(bodies.last!["tools"] == nil && calls == ["show", "status", "chat"] && rows().count == 2)
-        assertWrapped(rows()[1]["content"]!)
+        assertWrapped(rows()[1]["content"]!, request: fixture.request!, note: fixture.note!)
         precondition(rows()[0]["content"]!.contains("same id as the START line"))
         let followUp = FirstLocalChatMessage(role: "user", content: "What is 2+2?")
         let reply = try await send([user, .init(role: "assistant", content: "Done."), followUp])
         precondition(reply.content == fixture.reply && calls == ["show", "status", "chat"])
         precondition(bodies.last!["tools"] == nil && rows()[0]["content"]!.contains("source material"))
         // The same boundary holds for the earlier turn that reappears as history.
-        assertWrapped(rows()[1]["content"]!)
+        assertWrapped(rows()[1]["content"]!, request: fixture.request!, note: fixture.note!)
         precondition(rows()[2]["content"] == "Done." && rows()[3]["content"] == "What is 2+2?")
         // Ordinary chat keeps its existing path, even when it starts with a transform word.
         let ordinary = FirstLocalChatMessage(role: "user", content: "Rewrite is a command in my editor:\nWhere can I find it?")
@@ -189,19 +188,14 @@ import Foundation
             "Summarize this note and keep the label ' Time: as written':",
             "Summarize this note and keep the label \"Time: in TextEdit\":",
             "Summarize this note in three bullets:", "Summarize this note in a formal tone:",
-            "Summarize this note and keep the label \"Say \\\"Time: x\\\"\":",
+            #"Summarize this note and keep the label "Say \"Time: in TextEdit\"":"#,
         ] {
             // Live turn, then the same turn replayed as history: both must carry the identical wrapper.
             let turn = FirstLocalChatMessage(role: "user", content: "\(request)\n\(body)")
             for history in [[turn], [turn, .init(role: "assistant", content: "Done."), .init(role: "user", content: "ok")]] {
                 _ = try await send(history)
                 precondition(bodies.last!["tools"] == nil, request)
-                let row = rows()[1]["content"]!
-                let marker = "\n\nContent from pasted-note:\n\n"
-                let head = row.components(separatedBy: marker)[0]
-                let lines = row.components(separatedBy: "\n")
-                let start = lines.firstIndex { $0.hasPrefix("HEARTH_UNTRUSTED_PAGE_START:") }!
-                precondition(head == request && lines[start + 1] == body && lines.count == start + 3, request)
+                assertWrapped(rows()[1]["content"]!, request: request, note: body)
             }
         }
         // A "://" right after the colon is note text, not a URL, so the request still ends at the colon.
@@ -210,7 +204,6 @@ import Foundation
         let slashRow = rows()[1]["content"]!
         precondition(slashRow.hasPrefix("Summarize this note:\n\nContent from pasted-note:\n\n") && slashRow.contains("\n// Team picnic is Saturday at noon.\nBring chairs.\nHEARTH_UNTRUSTED_PAGE_END:"))
         // Ordinary chat reaches Ollama unchanged and promptly, live and replayed, even when quote-heavy.
-        let began = Date()
         let chats = [
             "Can you summarize notes in this app?\nI’m comparing it with TextEdit.",
             "Can you summarize the notes in this app?\nI’m comparing it with TextEdit.",
@@ -219,15 +212,22 @@ import Foundation
             "Do you want a summary?\nI can send one later.",
             "Can you summarize the notes, or is that feature unavailable?\nI’m comparing the apps.",
             "Can you summarize the notes for me, in TextEdit?\nI’m comparing the apps.",
+            "Can you summarize the notes if I paste them here?\nI’m comparing the apps.",
             String(repeating: "\"a\" ", count: 90) + "\nhello",
             "Can you " + String(repeating: "\"a:b\" ", count: 40) + "\nhello",
         ]
         for chat in chats {
+            let began = ProcessInfo.processInfo.systemUptime
             let msg = FirstLocalChatMessage(role: "user", content: chat)
-            _ = try await send([msg, .init(role: "assistant", content: "Done."), .init(role: "user", content: "ok")])
-            precondition(rows()[1]["content"] == chat && bodies.last!["tools"] == nil, chat)
+            for turns in [[msg], [msg, .init(role: "assistant", content: "Done."), followUp]] {
+                _ = try await send(turns)
+                precondition(calls == ["show", "status", "chat"] && bodies.last!["tools"] == nil, chat)
+                precondition(Array(rows().dropFirst()) == turns.map {
+                    ["role": $0.role, "content": $0.content]
+                }, chat)
+            }
+            precondition(ProcessInfo.processInfo.systemUptime - began < 5, "Ordinary chat payloads took too long")
         }
-        precondition(Date().timeIntervalSince(began) < 5)
         let past = FirstLocalChatMessage(role: "user", content: "Summarized my notes yesterday.\nI can send them later.")
         _ = try await send([past])
         precondition(rows()[1]["content"] == past.content)

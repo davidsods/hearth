@@ -186,10 +186,15 @@ _NOTE_PLACE_WORDS = {"the", "my", "our", "your", "this", "that", "these", "those
 _NOTE_FORMAT_WORDS = {"same", "following", "first", "second", "third", "style", "form", "tone", "voice", "format", "language", "way", "order"}
 
 
-_NOTE_QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|‘[^’]*’|(?<!\w)'[^']*'(?!\w)|\([^)]*\)|\[[^\]]*\]")
-# "or is that feature unavailable?": a second clause that asks something else is chat.
-_NOTE_SECOND_QUESTION = re.compile(
-    r"\?.*\S|\b(?:or|but)\s+(?:is|are|was|were|does|do|did|can|could|will|would|should|why|how|what|when|where|who)\b",
+# Consume escaped characters inside labels as the boundary scanner does.
+_NOTE_QUOTED = re.compile(
+    r'"(?:\\.|[^"\\])*"|“(?:\\.|[^”\\])*”|‘(?:\\.|[^’\\])*’'
+    r"|(?<!\w)'(?:\\.|[^'\\])*'(?!\w)|\([^)]*\)|\[[^\]]*\]"
+)
+# Conditional capability questions and follow-up questions are ordinary chat.
+_NOTE_CHAT_CLAUSE = re.compile(
+    r"\?.*\S|\b(?:if|unless)\b"
+    r"|\b(?:or|but)\s+(?:is|are|was|were|does|do|did|can|could|will|would|should|why|how|what|when|where|who)\b",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -247,7 +252,7 @@ def _is_note_request(head: str) -> bool:
     if not ref:
         return False
     rest = _NOTE_QUOTED.sub(" ", tail[ref.end() :])
-    return not _names_place(rest) and not _NOTE_SECOND_QUESTION.search(rest)
+    return not _names_place(rest) and not _NOTE_CHAT_CLAUSE.search(rest)
 
 
 def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:

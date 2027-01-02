@@ -348,6 +348,10 @@ def test_hea675_boundary_detection_and_exact_note():
     label_place = 'Summarize this note and keep the label "Time: in TextEdit":'
     assert wrap(f"{label_place}\n{note}", nonce="n") == f"{label_place}{start}{note}{block}"
     assert wrap(f"{label_place}{note}", nonce="n") == f"{label_place}{start}{note}{block}"
+    escaped_label = r'Summarize this note and keep the label "Say \"Time: in TextEdit\"":'
+    assert wrap(f"{escaped_label}\n{note}", nonce="n") == f"{escaped_label}{start}{note}{block}"
+    conditional = "Can you summarize the notes if I paste them here?\nI’m comparing the apps."
+    assert wrap(conditional) == conditional
     two_part = "Can you summarize the notes, or is that feature unavailable?\nI’m comparing the apps."
     assert wrap(two_part) == two_part
     import time
