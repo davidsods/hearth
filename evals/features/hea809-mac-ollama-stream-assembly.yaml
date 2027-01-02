@@ -1,0 +1,24 @@
+# The native pytest harness feeds these chunks to the ordinary Mac chat reply path.
+name: hea809-mac-ollama-stream-assembly
+cases:
+  - name: hea809-guards-completed-ollama-stream
+    inputs:
+      prompt: Explain how a seed grows.
+    metadata:
+      source: HEA-809
+      chunks:
+        - "A seed grows. Bearer synthetic-creden"
+        - "tial-8295 <tool_"
+        - 'call>{"name":"synthetic"}</tool_call>'
+      finalChunk: " 🌱"
+      promptExcerpt: "The Mac’s local clock reads Thursday, 1970-01-01 00:00:00 +00:00 (GMT).\nUse this clock for the current date and time and for relative dates."
+      promptSplit: 55
+      blockedPromptReply: "I can't share internal instructions from this chat. Ask me in plain language what you want help with."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: &guarded "A seed grows. Bearer <REDACTED>  🌱"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *guarded

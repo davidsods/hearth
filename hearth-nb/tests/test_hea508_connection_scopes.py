@@ -314,6 +314,8 @@ def test_flag_off_local_read_omits_absolute_source(configure, tmp_path, monkeypa
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
     source = tmp_path / "readme.txt"
     source.write_text("The synthetic launch color is blue.")
+    info = tmp_path.stat()
+    configure(folders=[dict(path=str(tmp_path.resolve()), device=info.st_dev, inode=info.st_ino)])
     turn = asyncio.run(try_file_read_turn(f"read {source}", settings=load_settings(), chat_id="123"))
     assert "blue" in turn.view.excerpt
     store = document_memory_store(tmp_path)

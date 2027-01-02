@@ -39,6 +39,64 @@ _PROFILE_NAME = "os-egress.sb"
 _LOG_ENV = "HEARTH_EGRESS_LOG"
 _SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 
+_MCP_STDIO_PROFILE = """(version 1)
+(deny default)
+(allow process*)
+(allow signal (target self))
+(allow sysctl-read)
+(allow file-read* file-write* file-ioctl file-map-executable)
+"""
+
+# A Linux seccomp filter survives exec and fork. Use the kernel ABI directly so
+# the trusted launcher needs only Python and the platform C library.
+_MCP_SECCOMP_EXEC = """
+import ctypes
+import errno
+import os
+import struct
+import sys
+
+# audit architecture and socket syscall numbers for the supported 64-bit ABIs.
+abis = {"x86_64": (0xc000003e, 41), "aarch64": (0xc00000b7, 198)}
+machine = os.uname().machine
+if machine not in abis or struct.calcsize("P") != 8 or sys.byteorder != "little":
+    sys.exit("MCP network confinement is unavailable on this Linux architecture")
+arch, socket_number = abis[machine]
+
+# Classic BPF instructions used by Linux seccomp.
+load_word, jump_equal, jump_at_least, return_value = 0x20, 0x15, 0x35, 0x06
+allow, deny = 0x7fff0000, 0x00050000 | errno.EPERM
+instructions = [
+    (load_word, 0, 0, 4),            # seccomp_data.arch
+    (jump_equal, 1, 0, arch),        # Reject compatibility ABIs.
+    (return_value, 0, 0, deny),
+    (load_word, 0, 0, 0),            # seccomp_data.nr
+    (jump_at_least, 3, 0, 512),       # Reject x32, including legacy untagged calls.
+    (jump_equal, 2, 0, socket_number),
+    (jump_equal, 1, 0, 425),         # io_uring_setup
+    (return_value, 0, 0, allow),
+    (return_value, 0, 0, deny),
+]
+filters = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *op) for op in instructions))
+
+class FilterProgram(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_ushort), ("filters", ctypes.c_void_p)]
+
+program = FilterProgram(len(instructions), ctypes.addressof(filters))
+prctl = ctypes.CDLL(None, use_errno=True).prctl
+prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 38, 22, 2
+if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) or prctl(
+    PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.addressof(program), 0, 0
+):
+    sys.exit(f"Could not apply MCP network confinement: {os.strerror(ctypes.get_errno())}")
+
+prefix = "HEARTH_MCP_CHILD_"
+env = {key: value for key, value in os.environ.items() if not key.startswith(prefix)}
+env.update((key[len(prefix):], value) for key, value in os.environ.items() if key.startswith(prefix))
+os.execvpe(sys.argv[1], sys.argv[1:], env)
+"""
+
 CRITICAL_PROFILE_HOSTS: frozenset[str] = frozenset({"api.telegram.org"})
 
 _DEFAULT_OLLAMA_PORT = 11434
@@ -321,6 +379,21 @@ def sandbox_exec_argv(argv: list[str], profile: Path) -> list[str]:
     if not _SANDBOX_EXEC.is_file():
         raise FileNotFoundError(f"sandbox-exec missing at {_SANDBOX_EXEC}")
     return [str(_SANDBOX_EXEC), "-f", str(profile), *argv]
+
+
+def confined_mcp_stdio_command(
+    argv: list[str], env: dict[str, str],
+) -> tuple[list[str], dict[str, str]]:
+    """Prepare a launch that executes the MCP command only under an OS filter."""
+    if sys.platform == "darwin":
+        if not _SANDBOX_EXEC.is_file():
+            raise FileNotFoundError(f"sandbox-exec missing at {_SANDBOX_EXEC}")
+        return [str(_SANDBOX_EXEC), "-p", _MCP_STDIO_PROFILE, "--", *argv], env
+    if sys.platform == "linux":
+        # Keep configured loader and Python variables out of the trusted bootstrap.
+        child_env = {f"HEARTH_MCP_CHILD_{key}": value for key, value in env.items()}
+        return [sys.executable, "-I", "-S", "-c", _MCP_SECCOMP_EXEC, *argv], child_env
+    raise SandboxProfileError("OS network confinement for local MCP is unavailable")
 
 
 def log_egress_blocked(

@@ -18,6 +18,13 @@ struct StopReplyChecks {
         let chunkDelayMs, firstWordDeadlineMs: Int
     }
 
+    struct OllamaStreamFixture: Decodable {
+        let prompt, finalChunk, promptExcerpt, blockedPromptReply: String
+        let mock_reply: String
+        let chunks: [String]
+        let promptSplit: Int
+    }
+
     static var guardRoot: URL { URL(fileURLWithPath: CommandLine.arguments[3]) }
 
     static func main() {
@@ -81,6 +88,11 @@ struct StopReplyChecks {
             return
         }
         let input = FileHandle.standardInput.readDataToEndOfFile()
+        if CommandLine.arguments.last == "ollama-stream" {
+            let fixture = try JSONDecoder().decode(OllamaStreamFixture.self, from: input)
+            try await verifyOllamaStream(fixture, root: root)
+            return
+        }
         if CommandLine.arguments.last == "streaming" {
             let fixture = try JSONDecoder().decode(StreamingFixture.self, from: input)
             try await verifyStreaming(fixture, root: root)
@@ -98,6 +110,104 @@ struct StopReplyChecks {
         try await verifyStop(fixture, root: root, lateFailure: false, stopEnabled: false)
         configureReplyFlags()
         try await verifyHelperFallback(fixture, root: root)
+    }
+
+    static func verifyOllamaStream(_ fixture: OllamaStreamFixture, root: URL) async throws {
+        let defaults = UserDefaults.standard
+        let domain = UserDefaults.argumentDomain
+        let original = defaults.volatileDomain(forName: domain)
+        defer { defaults.setVolatileDomain(original, forName: domain) }
+        configureReplyFlags(stop: true, pendingMessage: true)
+
+        func frame(_ content: String, done: Bool = false) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "message": ["role": "assistant", "content": content], "done": done,
+            ]) + Data([0x0a])
+        }
+        let partial = try fixture.chunks.reduce(into: Data()) { $0.append(try frame($1)) }
+        let complete = partial + (try frame(fixture.finalChunk, done: true))
+
+        func check(name: String, stream: Bool?, body: Data, expected: String? = nil, cancel: Bool = false,
+                   remote: Bool = false, cloud: Bool = false) async throws {
+            var arguments = defaults.volatileDomain(forName: domain)
+            arguments[OllamaService.macOllamaStreamingFlag] = stream.map { $0 as Any }
+            arguments[OllamaService.macLocalClockFlag] = true
+            defaults.setVolatileDomain(arguments, forName: domain)
+            let python = URL(fileURLWithPath: CommandLine.arguments[2])
+            var release: CheckedContinuation<Void, Never>?
+            var replyFailure: Error?
+            let store = WorkspaceChats(support: root.appendingPathComponent(name), reply: { messages in
+                do {
+                    return try await OllamaService.localReply(model: "synthetic", messages: messages, request: { path, payload in
+                        switch path {
+                        case "show":
+                            return Data((remote ? #"{"model_info":{},"remote_host":"https://model.invalid"}"#
+                                                : #"{"model_info":{}}"#).utf8)
+                        case "status":
+                            return Data((cloud ? #"{"cloud":{"disabled":false}}"# : #"{"cloud":{"disabled":true}}"#).utf8)
+                        case "chat":
+                            precondition(!remote && !cloud, "Unverified runtime received a chat request")
+                            precondition(payload?["stream"] as? Bool == (stream ?? false),
+                                         "Chat did not use the selected Ollama transport")
+                            let sent = payload?["messages"] as? [[String: String]]
+                            precondition(sent?.first?["content"]?.contains(fixture.promptExcerpt) == true)
+                            precondition(sent?.last == ["role": "user", "content": fixture.prompt])
+                            await withCheckedContinuation { release = $0 }
+                            return body
+                        default: fatalError("Unexpected Ollama endpoint")
+                        }
+                    }, guardRoot: guardRoot, python: python,
+                       clock: { (Date(timeIntervalSince1970: 0), TimeZone(secondsFromGMT: 0)!) })
+                } catch {
+                    replyFailure = error
+                    throw error
+                }
+            }, guardRoot: guardRoot, python: python, runtime: .init(enabled: { false }))
+
+            let id = store.create()!
+            store.setDraft(fixture.prompt, in: id)
+            let send = Task { await store.send(in: id) }
+            if !remote && !cloud {
+                try await waitUntil { release != nil }
+                let waiting = try FirstLocalChatHistory.read(from: id)
+                precondition(waiting.isEmpty && store.chats[0].messages.isEmpty && store.chats[0].streamedReply == nil)
+                if cancel { store.stopText(in: id, task: store.chats[0].pendingText!) }
+                release!.resume()
+            }
+            _ = await send.value
+            let saved = try FirstLocalChatHistory.read(from: id)
+            let chat = store.chats[0]
+            precondition(!chat.sending && chat.streamedReply == nil)
+            if let expected {
+                precondition(replyFailure == nil && chat.sendIssue == nil)
+                precondition(saved.map(\.role) == ["user", "assistant"])
+                precondition(saved.map(\.content) == [fixture.prompt, expected])
+                precondition(chat.messages.map(\.content) == saved.map(\.content))
+            } else {
+                precondition(saved.isEmpty && chat.messages.isEmpty && chat.draft == fixture.prompt)
+                if cancel {
+                    precondition(replyFailure is CancellationError && chat.stopped)
+                } else if remote || cloud {
+                    precondition(replyFailure is OllamaService.UnverifiedRuntime && chat.sendIssue == .localCheck)
+                } else {
+                    precondition(replyFailure != nil && chat.sendIssue == .unfinished)
+                }
+            }
+        }
+
+        try await check(name: "guarded", stream: true, body: complete, expected: fixture.mock_reply)
+        let first = fixture.promptExcerpt.prefix(fixture.promptSplit)
+        let rest = fixture.promptExcerpt.dropFirst(fixture.promptSplit)
+        let leak = try frame(String(first)) + frame(String(rest), done: true)
+        try await check(name: "prompt-leak", stream: true, body: leak, expected: fixture.blockedPromptReply)
+        let standardReply = Data(#"{"message":{"role":"assistant","content":"A seed grows."}}"#.utf8)
+        try await check(name: "default-off", stream: nil, body: standardReply, expected: "A seed grows.")
+        try await check(name: "explicit-off", stream: false, body: standardReply, expected: "A seed grows.")
+        try await check(name: "remote-model", stream: true, body: complete, remote: true)
+        try await check(name: "cloud-enabled", stream: true, body: complete, cloud: true)
+        try await check(name: "cancelled", stream: true, body: complete, cancel: true)
+        try await check(name: "malformed", stream: true, body: partial + Data("broken frame\n".utf8) + frame("", done: true))
+        try await check(name: "incomplete", stream: true, body: partial)
     }
 
     static func verifyStreaming(_ fixture: StreamingFixture, root: URL) async throws {
