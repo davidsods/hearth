@@ -1,0 +1,63 @@
+name: hea750-sensitive-topics-off
+cases:
+  - name: hea750-health-off-notice
+    inputs:
+      prompt: &disclosure "My usual blood pressure is 120/80."
+    metadata: &health_off
+      source: HEA-750
+      area: multi-turn
+      flag: HEARTH_NB_SENSITIVE_MEMORY_ENABLED
+      HEARTH_NB_HEALTH_MEMORY_OPT_IN: "0"
+      HEARTH_NB_MEMORY_LEARN_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      HEARTH_NB_NOTES_ENABLED: "0"
+      HEARTH_NB_CURRENT_QUESTION_SEARCH_ENABLED: "0"
+      HEARTH_NB_EXPLICIT_WEB_SEARCH_ENABLED: "0"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "Thanks for telling me."
+      nb_memory_learn_candidates:
+        "My usual blood pressure is 120/80.":
+          key: blood_pressure
+          value: "120/80"
+          health_or_medication: true
+          health_evidence: "My usual blood pressure is 120/80."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I didn't save that. Health memory is off."]
+          forbid_substrings: ["Want me to remember", "Saved your preference"]
+
+  - name: hea750-health-off-memory-stays-empty
+    inputs: &review
+      prompt: "What do you remember about me?"
+      preturns: [*disclosure, "Yes."]
+    metadata: *health_off
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["anything saved about you yet"]
+          forbid_substrings: ["120/80"]
+
+  - name: hea750-health-on-offers-before-saving
+    inputs:
+      prompt: *disclosure
+    metadata: &health_on
+      <<: *health_off
+      HEARTH_NB_HEALTH_MEMORY_OPT_IN: "1"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Want me to remember", "120/80", "Reply yes or no."]
+          forbid_substrings: ["Saved your preference"]
+
+  - name: hea750-health-on-confirms-and-recalls
+    inputs: *review
+    metadata: *health_on
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["blood pressure", "120/80"]
+          forbid_substrings: ["anything saved about you yet"]

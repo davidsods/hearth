@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from hearth_nb.document_memory import HearthDbStore
 
 MEMORY_LEARN_FLAG = "HEARTH_NB_MEMORY_LEARN_ENABLED"
+HEALTH_MEMORY_OPT_IN_FLAG = "HEARTH_NB_HEALTH_MEMORY_OPT_IN"
+HEALTH_MEMORY_OFF_NOTICE = "I didn't save that. Health memory is off."
+_BLOOD_PRESSURE = re.compile(r"\bblood[ _-]+pressure\b", re.IGNORECASE)
 _YES = re.compile(r"(?:yes|yeah|yep)(?:,? please)?[.!]?", re.I)
 _NO = re.compile(r"(?:no|nope|no,? thanks|don't remember (?:it|that))[.!]?", re.I)
 _KEY = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
@@ -99,6 +102,7 @@ class LearnedFact:
     key: str
     value: str
     corrected_source: str | None = None
+    requires_health_opt_in: bool = False
 
     def offer(self, *, telegram: bool = False) -> str:
         instruction = "Reply to this message with yes or no." if telegram else "Reply yes or no."
@@ -295,10 +299,17 @@ async def stage_offer(
     ):
         return None
     source_text = contrast[0] if correction else text
+    health_policy = (
+        not caption and telegram_chat_id is None
+        and flag_env_value("HEARTH_NB_SENSITIVE_MEMORY_ENABLED")
+    )
+    blood_pressure = health_policy and bool(_BLOOD_PRESSURE.search(source_text))
+    requires_health_opt_in = False
     health_cue = _HEALTH_CUE.search(text) or (extracted is not None and _HEALTH_CUE.search(" ".join(extracted)))
     explicit = [] if caption else preference_save_request_clauses(source_text, explicit_only=True)
     if extracted is not None and (
-        health_cue or correction or not any(extracted[1].casefold() in clause.casefold() for clause in explicit)
+        health_cue or blood_pressure or correction
+        or not any(extracted[1].casefold() in clause.casefold() for clause in explicit)
     ):
         extracted = None
     with _lock:
@@ -327,10 +338,19 @@ async def stage_offer(
         grounded_value = re.compile(rf"(?<!\w){re.escape(value)}(?!\w)", re.I)
         if (grounded := grounded_value.search(source)) is None:
             return None
-        if (
-            candidate.health_or_medication or candidate.health_evidence
-            or health_cue or _HEALTH_CUE.search(f"{candidate.key.replace('_', ' ')} {candidate.value}")
-        ):
+        candidate_health = (
+            candidate.health_or_medication or bool(candidate.health_evidence)
+            or bool(_HEALTH_CUE.search(f"{candidate.key.replace('_', ' ')} {candidate.value}"))
+        )
+        requires_health_opt_in = health_policy and (candidate_health or blood_pressure)
+        if requires_health_opt_in:
+            # Consent replaces the explicit save request for health offers. The
+            # fact still has to come from this turn and pass the checks below.
+            if candidate.health_evidence:
+                evidence = " ".join(candidate.health_evidence.split())
+                if evidence.casefold() not in source.casefold() or not grounded_value.search(evidence):
+                    return None
+        elif candidate_health or health_cue:
             evidence = " ".join(candidate.health_evidence.split()) if candidate.health_or_medication else source
             if (
                 (health_cue and not _HEALTH_CUE.search(evidence)) or evidence.casefold() == value.casefold()
@@ -355,5 +375,7 @@ async def stage_offer(
         return None
     if contrast == [text] and re.search(r",\s+not\s", text, re.I) and not re.search(r"\bnot\b", value, re.I):
         return None
-    fact = LearnedFact(key, value, source_text if correction else None)
+    fact = LearnedFact(
+        key, value, source_text if correction else None, requires_health_opt_in=requires_health_opt_in,
+    )
     return fact if guard_memory_reply(offer := fact.offer()) == offer else None

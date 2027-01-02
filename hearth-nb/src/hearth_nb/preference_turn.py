@@ -17,9 +17,14 @@ from nanobot.agent.tools.registry import ToolRegistry
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
-from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
+from hearth_nb.documents.sanitize import (
+    MAX_PREFERENCE_VALUE_LEN,
+    sanitize_document_text,
+)
 from hearth_nb.flags import flag_env_value, nb_semantic_preference_routing_enabled
 from hearth_nb.memory_learn import (
+    HEALTH_MEMORY_OFF_NOTICE,
+    HEALTH_MEMORY_OPT_IN_FLAG,
     LearnedFact,
     memory_learn_enabled,
     resolve_offer,
@@ -553,6 +558,8 @@ def complete_memory_offer(
     approved, fact, origin = decision
     if not approved:
         return "Okay, I won’t save that."
+    if fact.requires_health_opt_in and not flag_env_value(HEALTH_MEMORY_OPT_IN_FLAG):
+        return HEALTH_MEMORY_OFF_NOTICE
     if nb_notes_enabled():
         person_reply = save_confirmed_person(
             HearthDbNotebookBackend(store), origin.chat_id, fact.corrected_source or origin.user_turn_text, fact.value,
@@ -633,13 +640,22 @@ async def apply_preference_turn_before_agent(
         setup.model_user_text = preference_list_model_user_text(user_text, store)
     elif learning and allow_offer and (pref is None or pref.consent_fact is not None):
         if channel == "hearth-nb":
+            fact = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
+            if fact is None:
+                return setup
+            if fact.requires_health_opt_in:
+                if flag_env_value(HEALTH_MEMORY_OPT_IN_FLAG):
+                    setup.offer = fact
+                else:
+                    setup.early_reply = HEALTH_MEMORY_OFF_NOTICE
+                return setup
+
+            setup.offer = fact
             auto_turn = (
                 get_reminder_turn_context() if flag_env_value("HEARTH_NB_AUTOMATIC_MEMORY_SAVE_ENABLED") else None
             )
-            setup.offer = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
-            if setup.offer is not None and auto_turn is not None:
+            if auto_turn is not None:
                 text = user_text.strip()
-                fact = setup.offer
                 if diet := _DIET_DISCLOSURE.fullmatch(text):
                     if fact.value.casefold() != diet[1].lower():
                         return setup

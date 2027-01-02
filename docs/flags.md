@@ -58,6 +58,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_GATED_SEND_ENABLED` | off | HEA-224 |  |
 | `HEARTH_NB_GOALS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_GOOGLE_CONNECT_ENABLED` | off | HEA-258 |  |
+| `HEARTH_NB_HEALTH_MEMORY_OPT_IN` | off | HEA-750 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
 | `HEARTH_NB_IDLE_BACKGROUND_ENABLED` | off | HEA-501 |  |
 | `HEARTH_NB_IMAGE_TOOLKIT_ENABLED` | off | HEA-545 |  |
@@ -119,6 +120,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_SEARCH_READS_PAGE_ENABLED` | off | HEA-191 |  |
 | `HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED` | off | HEA-482 |  |
 | `HEARTH_NB_SEND_ENABLED` | off | HEA-53 |  |
+| `HEARTH_NB_SENSITIVE_MEMORY_ENABLED` | off | HEA-750 |  |
 | `HEARTH_NB_SHEETS_ENABLED` | off | HEA-89 |  |
 | `HEARTH_NB_SHEET_ANALYSIS_ENABLED` | off | HEA-531 |  |
 | `HEARTH_NB_SHORTCUTS_ENABLED` | off | HEA-86 |  |
