@@ -1,0 +1,50 @@
+name: hea677-mac-chat-memory
+cases:
+  - name: review-shows-the-saved-preference
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns: &seed ["I prefer aisle seats.", "Yes."]
+    metadata: &memory
+      source: HEA-677
+      area: multi-turn
+      flag: HEARTH_NB_EXPLICIT_PREFERENCE_FORGET_ENABLED
+      HEARTH_NB_NOTES_ENABLED: "1"
+      HEARTH_NB_MEMORY_LEARN_ENABLED: "1"
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "Unexpected fallback"
+      nb_memory_learn_candidates:
+        "I prefer aisle seats.": {key: seat_preference, value: aisle seats}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["seat preference: aisle seats"]
+
+  - name: explicit-forget-asks-before-removing-the-preference
+    inputs:
+      prompt: "forget that I prefer aisle seats"
+      preturns: *seed
+    metadata: *memory
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Forget this: seat preference: aisle seats", "Reply yes or no"]
+          forbid_substrings: ["Forgot:"]
+
+  - name: review-omits-the-preference-after-confirmation
+    inputs:
+      prompt: "What do you remember about me?"
+      preturns:
+        - "I prefer aisle seats."
+        - "Yes."
+        - "forget that I prefer aisle seats"
+        - "Yes."
+    metadata: *memory
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I don't have anything saved about you yet."]
+          forbid_substrings: ["aisle seats"]
