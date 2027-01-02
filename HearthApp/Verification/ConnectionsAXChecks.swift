@@ -129,7 +129,9 @@ struct ConnectionsAXChecks {
         }
         let view = makeView()
         // A normal window, like the workspace, so keyboard navigation matches the app.
-        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: 480),
+        // Leave room for the notification button when testing physical input below the other rows.
+        let height: CGFloat = fixture.connect == nil ? 480 : 820
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 760, height: height),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.ignoresMouseEvents = true
         window.alphaValue = 0
@@ -275,7 +277,7 @@ struct ConnectionsAXChecks {
                 fake.responses[service] = ""
                 fake.responses[legacyService] = running
                 try await navigate(connections: true)
-                try await expect([wait.legacy, "AXButton:Open Advanced Settings"], absent: controls, seconds: 2)
+                try await expect(["=" + wait.legacy, "AXButton:Open Advanced Settings"], absent: controls, seconds: 2)
 
                 var requestedSettings = false
                 let observer = NotificationCenter.default.addObserver(forName: .hearthOpenSettings,
@@ -304,14 +306,16 @@ struct ConnectionsAXChecks {
                 fake.responses[service] = running
                 let began = ContinuousClock.now
                 precondition(press("Retry", in: view))
-                try await expect([wait.waiting, retry], absent: controls, seconds: 2)
+                try await expect(["=" + wait.waiting, retry], absent: controls, seconds: 2)
                 let database = data.appendingPathComponent("fictional.sqlite").path
                 try JSONEncoder().encode(["0", database]).write(to: marker, options: .atomic)
-                try await expect([wait.timedOut, retry], absent: controls, seconds: 17)
-                precondition(ContinuousClock.now - began < .seconds(18), "Checking access exceeded its deadline")
+                try await expect(["=" + wait.timedOut, retry], absent: controls, seconds: 17)
+                let elapsed = ContinuousClock.now - began
+                precondition(elapsed >= .seconds(14) && elapsed < .seconds(18),
+                             "Expected checking access to time out around 15 seconds, took \(elapsed)")
                 try JSONEncoder().encode([String(getpid()), database]).write(to: marker, options: .atomic)
                 precondition(press("Retry", in: view))
-                try await expect(controls, absent: [wait.timedOut, retry], seconds: 2)
+                try await expect(controls + ["=Saved access choices loaded."], absent: [wait.timedOut, retry], seconds: 2)
                 precondition(requests.isEmpty && personalRequests.isEmpty && folderRequests == 0)
                 precondition(!FileManager.default.fileExists(atPath: ConnectionScopes.file(in: support).path))
                 return
@@ -751,26 +755,52 @@ struct ConnectionsAXChecks {
                 precondition(Self.press("Connect Notifications", in: view), "Connect press failed")
                 try await settle()
             }
-            // Real input through the window's event path, not the accessibility action.
-            func send(_ event: NSEvent?) { if let event { window.sendEvent(event) } }
-            func click() async throws {
+            func notificationButtonPoint() -> NSPoint {
                 guard let node = Self.find("Connect Notifications", in: view),
                       let frame = node.value(forKey: "accessibilityFrame") as? NSRect else { preconditionFailure("No Connect button to click") }
                 let point = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+                precondition(view.bounds.contains(view.convert(point, from: nil)),
+                             "Connect Notifications is outside the visible window: \(point)")
+                return point
+            }
+            func nativeNotificationButton(at point: NSPoint) -> NSButton {
+                guard let button = view.hitTest(point) as? NSButton, button.isEnabled else {
+                    preconditionFailure("No enabled native button at \(point)")
+                }
+                return button
+            }
+            func click() async throws {
+                window.makeKeyAndOrderFront(nil)
+                try await settle()
+                let point = notificationButtonPoint()
+                // A headless window has no WindowServer event target. Still hit-test and click the native control.
+                if window.windowNumber == 0 {
+                    nativeNotificationButton(at: point).performClick(nil)
+                    try await settle()
+                    return
+                }
                 // mouseDown tracks until mouseUp. Sending mouseUp afterwards never returns, so queue it first.
                 let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                                            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
                 if let up { NSApp.postEvent(up, atStart: false) }
-                send(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) {
+                    window.sendEvent(down)
+                }
                 try await settle()
             }
-            func key(_ characters: String, code: UInt16) {
+            func key(_ characters: String, code: UInt16, target: NSButton? = nil) {
                 for down in [true, false] {
-                    send(NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: [],
-                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                                          context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                                          isARepeat: false, keyCode: code))
+                    guard let event = NSEvent.keyEvent(with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: [],
+                                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                      context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                                      isARepeat: false, keyCode: code) else { preconditionFailure("Missing key event") }
+                    if let target {
+                        if down { target.keyDown(with: event) } else { target.keyUp(with: event) }
+                    } else {
+                        window.sendEvent(event)
+                    }
                 }
             }
             // Reach the rendered Connect button the way a keyboard-only user does: Tab through the key loop, then press Space.
@@ -780,26 +810,30 @@ struct ConnectionsAXChecks {
                 precondition(Self.find("Connect Notifications", in: view) != nil, "No Connect button for keyboard")
                 _ = window.makeFirstResponder(nil)
                 try await settle()
-                let focusedBefore = Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool
-                precondition(focusedBefore != true, "Connect Notifications was focused before any Tab")
+                let headlessButton = window.windowNumber == 0 ? nativeNotificationButton(at: notificationButtonPoint()) : nil
+                if headlessButton != nil { window.recalculateKeyViewLoop() }
+                func focused() -> Bool {
+                    if let headlessButton { return window.firstResponder === headlessButton }
+                    return Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true
+                }
+                precondition(!focused(), "Connect Notifications was focused before any Tab")
                 // Count before the first Tab: keyboard navigation alone must never request permission.
                 let requestsBeforeTab = requests.count
                 var tabs = 0
-                while tabs < 12 {
-                    let nodeNow = Self.find("Connect Notifications", in: view)
-                    if nodeNow?.value(forKey: "accessibilityFocused") as? Bool == true { break }
-                    key("\t", code: 48)
+                while tabs < 12 && !focused() {
+                    // Use AppKit's Tab traversal directly when the window cannot receive events.
+                    if headlessButton != nil { window.selectNextKeyView(nil) }
+                    else { key("\t", code: 48) }
                     tabs += 1
                 }
-                precondition(tabs > 0 && Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true, "Tab never reached Connect Notifications in " + String(tabs) + " presses")
+                precondition(tabs > 0 && focused(), "Tab never reached Connect Notifications in " + String(tabs) + " presses")
                 try await settle()
                 // Tab only moves focus. The permission request must come from Space.
                 precondition(requests.count == requestsBeforeTab, "Tab navigation requested notification permission")
                 let requestsBeforeSpace = requests.count
-                precondition(Self.find("Connect Notifications", in: view)?.value(forKey: "accessibilityFocused") as? Bool == true,
-                             "Connect Notifications lost focus before Space")
+                precondition(focused(), "Connect Notifications lost focus before Space")
                 precondition(requests.count == requestsBeforeSpace, "Tab requested notification permission before Space")
-                key(" ", code: 49)
+                key(" ", code: 49, target: headlessButton)
                 try await settle()
                 precondition(requests.count == requestsBeforeSpace + 1, "Space did not request notification permission exactly once")
             }

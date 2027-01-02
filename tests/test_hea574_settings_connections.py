@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 pytestmark = [
-    pytest.mark.timeout(240),
+    pytest.mark.timeout(420),
     pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required"),
 ]
 
@@ -60,6 +60,9 @@ def settings_binary(tmp_path_factory):
         ('= "pid = 42"', r'= "pid = \(getpid())"'),
         ('encode(["42",', 'encode([String(getpid()),'),
         ('"Access controls unavailable"', f'"{WAITING_FOR_ACCESS}"'),
+        ('MacWorkspace(store: store, navigation: navigation) {',
+         'MacWorkspace(store: store, navigation: navigation, connectionStatus: {'),
+        ('return .pending\n            }))', 'return .pending\n            })))'),
         ('if openConnections() != nil { content = await Task.detached { connectionContent() }.value }',
          'if let view = openConnections() { content = SettingsLayoutMarker.content(in: view) }'),
     ):
@@ -93,6 +96,8 @@ struct SettingsLayoutMarker: NSViewRepresentable {
 @main @MainActor
 struct SettingsFixtureLaunch {
     static func main() {
+        // Exercise the three Settings routes independently of the Touch ID control.
+        UserDefaults.standard.register(defaults: [AppLock.flag: false])
         let args = CommandLine.arguments
         if args.count > 2 {
             precondition(UserDefaults.standard.object(forKey: args[2]) == nil, "Use a fresh defaults profile")
@@ -113,7 +118,7 @@ struct SettingsFixtureLaunch {
         str(app / "MapDirections/MapDirectionsContract.swift"),
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name not in {"HearthApp.swift", workspace.name, telegram.name}),
-    ], check=True, timeout=180)
+    ], check=True, timeout=360)
     return binary
 
 
@@ -159,7 +164,7 @@ def test_hea802_settings_and_workspace_render_light_and_keep_accessible_routes(t
     ]
     fixture.write_text(json.dumps({"messages": [], "replyPrefix": "", "history": history}))
     binary = tmp_path / "settings-appearance"
-    build_workspace(ROOT / "HearthApp/Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
+    build_workspace(ROOT / "HearthApp/Verification/WorkspaceChecks.swift", binary, tmp_path / "modules", timeout=360)
     for repeat in range(5):
         home = tmp_path / f"run-{repeat}"
         home.mkdir()

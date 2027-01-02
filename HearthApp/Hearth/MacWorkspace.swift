@@ -1859,12 +1859,13 @@ private struct WorkspaceConnections: View {
     private var engineRecovery: some View {
         Text(engineStatus)
         switch engineStart {
-        case .starting, .verifying:
-            if case .legacyRunning = engineReadiness, case .verifying = engineStart {
-                advancedSettingsButton
-            }
+        case .starting:
+            EmptyView()
+        case .verifying:
+            if case .legacyRunning = engineReadiness { advancedSettingsButton }
         case .idle, .failed:
             if case .legacyRunning = engineReadiness {
+                if case .failed(let message) = engineStart { Text(message) }
                 advancedSettingsButton
             }
             HStack {
@@ -2142,6 +2143,7 @@ private struct WorkspaceConnections: View {
             personalSourceRow(.appleNotes, choice: \.appleNotes)
         }
         if let error = error ?? connectFlight.saveError { Text(error).foregroundStyle(.red) }
+        Text(verbatim: engineStatus).foregroundStyle(.secondary)
         Divider()
         Text("Local Index").font(.headline).accessibilityAddTraits(.isHeader)
         Text("Hearth uses this index for local file search. Disconnecting stops future reads and keeps the index.")
