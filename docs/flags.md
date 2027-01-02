@@ -70,6 +70,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_MAC_MEMORY_ENABLED` | off | HEA-748 |  |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |
+| `HEARTH_NB_MAIL_SCAM_FLAGS_ENABLED` | off | HEA-771 |  |
 | `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |
 | `HEARTH_NB_MEAL_PLANNING_ENABLED` | off | HEA-235 |  |
 | `HEARTH_NB_MEETING_CHOICE_DELIVERY_ENABLED` | off | HEA-475 |  |
