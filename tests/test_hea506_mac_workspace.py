@@ -25,7 +25,7 @@ requires_swift = pytest.mark.skipif(
 )
 
 
-def build_workspace(driver, binary, modules):
+def build_workspace(driver, binary, modules, *, timeout=180):
     project_file = PROJECT / "project.pbxproj"
     source_phases = project_file.read_text().split("/* Begin PBXSourcesBuildPhase section */")[1]
     source_names = set(source_phases.split("/* End PBXSourcesBuildPhase section */")[0].split())
@@ -35,7 +35,7 @@ def build_workspace(driver, binary, modules):
         str(driver),
         *(str(path) for path in sorted((APP / "Hearth").glob("*.swift"))
           if path.name in source_names and path.name != "HearthApp.swift"),
-    ], check=True, timeout=180)
+    ], check=True, timeout=timeout)
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +61,8 @@ def workspace_host(tmp_path_factory):
     appkit_modes = 'if ["reopen", "connect-offer",'
     assert source.count(appkit_modes) == 1
     driver.write_text(source.replace(appkit_modes, 'if ["sidebar-icon", "reopen", "connect-offer",'))
-    build_workspace(driver, binary, tmp_path / "modules")
+    # Focused Mac runs build this driver with a fresh Swift module cache.
+    build_workspace(driver, binary, tmp_path / "modules", timeout=300)
     return app, binary, stage_workspace_guards(tmp_path)
 
 
@@ -98,7 +99,7 @@ def workspace_fixture(tmp_path):
 
 
 @requires_swift
-@pytest.mark.timeout(450)  # The first case builds both Swift drivers.
+@pytest.mark.timeout(570)  # The first case builds both Swift drivers.
 @pytest.mark.parametrize("has_legacy", [True, False], ids=["upgrade", "fresh"])
 def test_workspace_reopens_separate_v3_chats_and_matches_palette(
     workspace_host, workspace_fixture, app_lock_driver, has_legacy,
@@ -143,7 +144,7 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
 
 
 @requires_swift
-@pytest.mark.timeout(225)
+@pytest.mark.timeout(360)
 def test_hea798_mac_contact_details_default_on(workspace_host, tmp_path):
     _, binary, guards = workspace_host
     dataset = ROOT / "evals/features/hea798-mac-contact-details-default-on.yaml"
@@ -172,9 +173,8 @@ def contact_log_case():
     return yaml.safe_load(dataset.read_text())["cases"][0]
 
 
-@pytest.mark.timeout(225)
 @pytest.mark.parametrize("check", [
-    pytest.param("chat", marks=requires_swift),
+    pytest.param("chat", marks=[requires_swift, pytest.mark.timeout(360)]),
     "logs",
 ])
 def test_hea806_mac_chat_log_redaction(
@@ -330,7 +330,7 @@ def test_first_launch_completion_hands_off_to_workspace(workspace_host, workspac
 
 
 @requires_swift
-@pytest.mark.timeout(255)  # Allow the shared Swift build (180s), staging (15s), and journey (60s).
+@pytest.mark.timeout(375)  # Allow the shared Swift build (300s), staging (15s), and journey (60s).
 def test_early_meeting_check_lives_in_its_own_chat(workspace_host, tmp_path):
     """HEA-509: card, approval, one update per chat, restart, notification target and failures."""
     _, binary, guards = workspace_host
