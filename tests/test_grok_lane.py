@@ -210,10 +210,10 @@ def test_poll_records_usage_tokens(lane, monkeypatch):
     assert job["active"] is False and job["status"] == "FINISHED" and job["pr"] == 99
 
 
-def test_committed_toml_enables_lane_with_two_concurrent_and_valid_budget():
+def test_committed_toml_enables_lane_with_three_concurrent_and_valid_budget():
     config = tomllib.loads((ROOT / "grok-lane.toml").read_text())
     assert config["enabled"] is True
-    assert config["maximum_concurrent"] == 2
+    assert config["maximum_concurrent"] == 3
     budget = config.get("weekly_tokens")
     # David left the weekly amount uncapped for now.
     assert config.get("uncapped") is True or (type(budget) is int and budget == -1)

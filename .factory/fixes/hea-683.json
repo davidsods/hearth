@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2026-12-31T13:22:10.845103+00:00",
+  "base": "788256d1af2f50693853bf2c3051ac5506def689",
+  "branch": "fix/hea-683",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2cc44-1e94-7321-93d5-d6717b57ea72",
+    "head": null,
+    "start": "3a5644b7d681d6c7867db02b0940fda29cfa72f9"
+  },
+  "done_when": "With HEARTH_NB_CALENDAR_READ_ENABLED unset, the new hea683-calendar-read-default-on eval returns the expected synthetic events for tomorrow. The default read path reuses the saved Calendar selection and never falls back to all calendars. Missing or stale selections and denied permission give plain-language setup steps. The focused tests verify that unselected events stay out of the result, an agenda request performs no writes, and an explicit off value prevents the agenda read from reaching the backend. Update the existing routing test to use explicit off for its disabled assertion. Run the existing calendar-read evals unchanged and verify model-dependent cases with local qwen4:35b-a3b. The Connections UI currently hides its calendar picker unless connection scopes are active. If users cannot select a calendar in the supported default setup, or any required check fails, leave the flag off and report the blocker. Once the checks pass, change only the calendar-read flag default, record Product Dec 29 in its approval metadata, and regenerate docs/flags.md with scripts/gen-flags-table.py. Change only: hearth-nb/src/hearth_nb/flags.py, hearth-nb/src/hearth_nb/calendar_read.py, hearth-nb/tests/test_nb_calendar_read.py, evals/features/hea683-calendar-read-default-on.yaml, docs/flags.md. Add a NEW eval case at evals/features/hea683-calendar-read-default-on.yaml naming HEA-683. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:.  The scope changes flags.py, so also regenerate docs/flags.md with scripts/gen-flags-table.py and include it in the change. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2026-12-31T13:22:10.823594+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-31T13:22:24.255329+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "f9adfdcddce4bdc5a36b0518165446744ba7d32d",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-683 slice: Turn on reading the user's calendar by default",
+  "worker": "codex"
+}

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -127,3 +129,20 @@ def _clear_reminder_turn_after_test() -> Iterator[None]:
     from hearth_nb.reminders.runtime import set_reminder_turn_context
 
     set_reminder_turn_context(None)
+
+
+@pytest.fixture
+def save_connected_folder() -> Callable[[Path], Path]:
+    """Save a synthetic folder in the test's isolated Connections settings."""
+    def save(folder: Path) -> Path:
+        root = folder.resolve(strict=True)
+        info = root.stat()
+        data_dir = Path(os.environ["HEARTH_DATA_DIR"])
+        data_dir.mkdir(parents=True, exist_ok=True)
+        saved = data_dir / "connection-scopes.json"
+        saved.write_text(json.dumps({
+            "folders": [{"path": str(root), "device": info.st_dev, "inode": info.st_ino}],
+        }), encoding="utf-8")
+        return saved
+
+    return save

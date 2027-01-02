@@ -1,0 +1,32 @@
+name: hea690-browser-click-named-element-no-id
+cases:
+  - name: ticks-the-checkbox-without-an-id
+    inputs:
+      prompt: "Go to LOCAL_BROWSER_EVAL_BASE/lamps.tick and tick 'Alder Lamp'. Tell me what is selected."
+    metadata:
+      source: HEA-690
+      area: tools
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED: true
+      ci_skip_hermetic: true
+      expected_skip_reason: Requires local Chromium and Ollama. The focused pytest covers live DOM state.
+      browser_eval_pages:
+        /lamps.tick: |
+          <h1>Display choices</h1>
+          <label><input type="checkbox" name="alder">Alder Lamp</label>
+          <label><input type="checkbox" name="spruce">Spruce Lantern</label>
+      browser_benchmark:
+        gets: [/lamps.tick]
+        gets_once: [/lamps.tick]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_click]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links, browser_click]
+      - BrowserBenchmarkCheck:
+          reply_patterns: ['alder lamp', 'checked|selected|ticked']
+      - Hea282BrowserToolResultCheck:
+          expect:
+            browser_click:
+              status: ok
+              result_contains: ['alder lamp is checked']

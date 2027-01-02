@@ -1,0 +1,98 @@
+{
+  "accounting_since": "2026-12-29T12:05:48.840937+00:00",
+  "base": "36f38b52bff027ea8746f750891034197a381501",
+  "branch": "fix/hea-699",
+  "chat": {
+    "approval": null,
+    "claude": {
+      "id": "0c4ad42f-ff37-48ec-8358-080dcd617a45",
+      "rounds": 0,
+      "start": "7afb06cf8b595d4b7370a71dbf0d64f57f745a22"
+    },
+    "conversation": null,
+    "head": null,
+    "start": null
+  },
+  "done_when": "The Mac read-only search passes the checked Connections selection to the Mail backend through a context variable that the existing worker-thread helper carries. The backend refuses before launching Mail if access is off or the selection differs, and builds the search payload from the checked selection. A synthetic test switches to a different account with the same mailbox name between the tool check and the backend call and asserts that the Mail subprocess is never invoked. The forced-lookup test inspects every captured model request and verifies that it contains none of the dropped row data. The new full-turn Mac eval uses an empty synthetic mailbox, requires mail_search, and expects exactly 'No matching messages in Mail.' so both the generic fallback and the scripted model reply fail the case. Change only: hearth-nb/src/hearth_nb/mail/runtime.py, hearth-nb/src/hearth_nb/turn/pipeline.py, hearth-nb/tests/test_hea551_mac_chat.py, evals/features/hea699-scoped-mail-lookup.yaml. Add a NEW eval case at evals/features/hea699-scoped-mail-lookup.yaml naming HEA-699 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "known": [
+    {
+      "area": "test_account_switched_after_the_tool_check_never_launches_mail() in hearth-nb/tests/test_hea551_mac_chat.py",
+      "file": "hearth-nb/tests/test_hea551_mac_chat.py",
+      "gain": 3,
+      "harm": 4,
+      "line": 453,
+      "outcome": "open",
+      "reason": "",
+      "round": 1,
+      "security": false,
+      "title": "Test: Prove the backend rejects disabled access and uses the checked mailbox",
+      "work": 2
+    }
+  ],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "af32df83e22cf4c29f1959770765ca3ae329e4d2d0c08214978e9b70ff711c97",
+    "changed": "2814844318737209234c580eaa475ba0c196032318a779ddc898a5c9ba963c4c",
+    "commit": "0bdab2586e3cc1fe8e4b12a0789b62258c12c204",
+    "dismissals": [],
+    "family": "codex",
+    "finding_numbers": {
+      "1": 1
+    },
+    "findings": [
+      {
+        "body": "Gain 3, Work 2, Harm 4\nRaise: Test\nCase: normal use - The user disables Mail access or changes the selected account while a Mac chat lookup is in flight.\nThe account-switch test changes the selection before the backend validates it, and the forced-lookup test disables access after Mail has already started. Both tests would still pass if the backend dropped its Mail-read flag check or re-read Connections to build the payload after validating the checked selection. The empty-mailbox eval also leaves access and selection unchanged. Extend the proof to show that disabling access between the tool check and backend entry prevents a subprocess launch, and that the subprocess payload uses the checked selection after validation.",
+        "file": "hearth-nb/tests/test_hea551_mac_chat.py",
+        "gain": 3,
+        "harm": 4,
+        "line": 453,
+        "priority": "P1",
+        "title": "Test: Prove the backend rejects disabled access and uses the checked mailbox",
+        "work": 2
+      }
+    ],
+    "id": "b9ab72b3-aecf-4787-963d-cbc2c56c1e96",
+    "last_finding_number": 1,
+    "review_inputs": {
+      "cited": "791368dfb0775353573f3141506412801decd3592edbb9b9d17f3c60f6456567",
+      "product": "d3c2815bbc0dc95df42ee1b000b4b1cd13247cada17982dd14bbff04bb94b5f8",
+      "proof": "a3da87d43c2d63256636427f2baf3ee5c76dbeb7bac3c4107a6b26f9900137b7",
+      "requirements": "1c580d0e5d83f334bed639feec1b1b333b6e89497e99a7126ed7beb7ee68124b",
+      "review_level": "P1",
+      "tests_workflows": "8299695a1de91c8d281ab44ef95d7ac6e6034ee80e6215fb94106ee748c75363"
+    },
+    "status": "blocked"
+  },
+  "reviewer": "codex",
+  "round": 1,
+  "status": "fixing",
+  "steps": [
+    {
+      "at": "2026-12-29T12:05:48.824937+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T12:05:59.048200+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-29T12:12:20.987148+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "736717ea2ba353e35e306fd320df1a24175a72e0",
+    "keys": {},
+    "round": null
+  },
+  "tool": "claude",
+  "touch_tracking": true,
+  "why": "HEA-699 slice: Mac chat email lookups stay inside the mailbox the user chose",
+  "worker": "claude"
+}

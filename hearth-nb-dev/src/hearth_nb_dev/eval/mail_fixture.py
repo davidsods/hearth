@@ -52,9 +52,42 @@ def _activate_mail_fixture_lane() -> bool:
     return True
 
 
+_evidence_patches: list[Any] = []
+
+
+def _record_mail_search_evidence() -> None:
+    """Note mail_search calls here in the harness, so the read-only Mac path writes no trace row."""
+    from unittest import mock
+
+    from hearth_nb.tools.mail_read import MailSearchTool
+    from hearth_nb_dev.eval import agent_entry
+
+    calls: list[str] = []
+    real_execute = MailSearchTool.execute
+    real_turn = agent_entry._turn_for_prompt
+
+    async def execute(self: Any, **kwargs: Any) -> Any:
+        calls.append("mail_search")
+        return await real_execute(self, **kwargs)
+
+    def turn_for_prompt(*args: Any, **kwargs: Any) -> Any:
+        return real_turn(*args, **kwargs) or {"tools_invoked": list(calls), "trace_id": ""}
+
+    for patcher in (
+        mock.patch.object(MailSearchTool, "execute", execute),
+        mock.patch.object(agent_entry, "_turn_for_prompt", turn_for_prompt),
+    ):
+        patcher.start()
+        _evidence_patches.append(patcher)
+
+
 def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta:
         return False
+    evidence = bool(meta.get("mail_search_evidence"))
+    if evidence:
+        clear_mail_eval_fixture()  # never stack patches or reuse a previous run's calls
+        _record_mail_search_evidence()
     if meta.get("mail_fixture_lane"):
         return _activate_mail_fixture_lane()
     raw = meta.get("mail_eval_messages")
@@ -68,9 +101,9 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
             )
             set_mail_backend_for_tests(FakeMailBackend((), permission=permission))  # type: ignore[arg-type]
             return True
-        return False
+        return evidence
     if not isinstance(raw, list):
-        return False
+        return evidence
     rows = [_parse_row(item) for item in raw if isinstance(item, dict)]
     raw_perm = str(meta.get("mail_eval_permission") or "granted")
     permission: PermissionState = (
@@ -81,4 +114,6 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
 
 
 def clear_mail_eval_fixture() -> None:
+    while _evidence_patches:
+        _evidence_patches.pop().stop()
     reset_mail_backend_for_tests()

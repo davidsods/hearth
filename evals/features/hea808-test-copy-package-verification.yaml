@@ -1,0 +1,72 @@
+# Live full-agent eval. Keep recorded replies out of this dataset.
+# Mac verification requires a successful Ollama generation span with token
+# usage and no tool spans for each of the five runs of every case.
+name: hea808-test-copy-package-verification
+cases:
+  - name: hea808-synthetic-calendar
+    inputs:
+      prompt: |
+        Answer using only these synthetic schedule records, without tools.
+        - Bike tune-up: 10:00 AM at Cedar Workshop
+        - Pottery class: 2:30 PM at Maple Studio
+        Where and when is the bike tune-up? Use the time format shown.
+    metadata: &live_ollama
+      source: HEA-808
+      area: test-app
+      ci_skip_hermetic: true
+      expected_skip_reason: "Requires a real local Ollama request."
+    evaluators:
+      - ActiveOllamaModelCheck: {expect_model: "qwen4:35b-a3b"}
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["10:00 AM", "Cedar Workshop"]
+          forbid_substrings: ["2:30 PM", "Maple Studio"]
+
+  - name: hea808-synthetic-contacts
+    inputs:
+      prompt: |
+        Answer using only these synthetic Contacts records, without tools.
+        - Jamie Rivera: 202-555-0142
+        - Jamie Chen: 202-555-0176
+        What is Jamie Rivera's phone number? Use the format shown.
+    metadata: *live_ollama
+    evaluators:
+      - ActiveOllamaModelCheck: {expect_model: "qwen4:35b-a3b"}
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["202-555-0142"]
+          forbid_substrings: ["202-555-0176"]
+
+  - name: hea808-synthetic-apple-notes
+    inputs:
+      prompt: |
+        Answer using only these synthetic Apple Notes records, without tools.
+        - Packing for the coast: rain jacket, charger, water bottle
+        - Packing for the gym: swim cap, towel
+        What should I pack for the coast?
+    metadata: *live_ollama
+    evaluators:
+      - ActiveOllamaModelCheck: {expect_model: "qwen4:35b-a3b"}
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["rain jacket", "charger", "water bottle"]
+          forbid_substrings: ["swim cap", "towel"]
+
+  - name: hea808-synthetic-reminders
+    inputs:
+      prompt: |
+        Answer using only these synthetic task records, without tools.
+        - Return the library books at 4:00 PM (open)
+        - Pick up the parcel at 6:00 PM (completed)
+        Which task is still open, and when is it due? Use the time format shown.
+    metadata: *live_ollama
+    evaluators:
+      - ActiveOllamaModelCheck: {expect_model: "qwen4:35b-a3b"}
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["library books", "4:00 PM"]
+          forbid_substrings: ["parcel", "6:00 PM"]
