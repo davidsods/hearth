@@ -146,6 +146,7 @@ async def dispatch_browser_route(
     primary_frame: Any = None,
     signed_in_profile: bool = False,
     block_scripts: bool = False,
+    script_navigation: Callable[[str], str] | None = None,
 ) -> None:
     allow_data = (
         scope is not None and not signed_in_profile and not block_scripts and scope.reading
@@ -204,7 +205,11 @@ async def dispatch_browser_route(
     if main_frame:
         if frame is not navigation_frame or not scope.allow_top_level_request(req_url):
             # HEA-607: "aborted" keeps a loaded page on screen, but it would hang one that is still loading.
-            await route.abort("blockedbyclient" if frame is navigation_frame else "aborted")
+            reason = "blockedbyclient" if frame is navigation_frame else "aborted"
+            if (script_navigation and frame is primary_frame is navigation_frame and scope_active()
+                    and resource_type_label(request) == "document" and request.redirected_from is None):
+                reason = script_navigation(current)
+            await route.abort(reason)
             return
         _data_windows.pop(scope, None)
     elif not scope.may_request_host(host):

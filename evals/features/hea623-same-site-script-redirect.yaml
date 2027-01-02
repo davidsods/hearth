@@ -1,0 +1,28 @@
+name: hea623-same-site-script-redirect
+cases:
+  - name: read-hours-after-startup-script-redirect
+    inputs:
+      prompt: "Use browser_open to open my local test page at LOCAL_BROWSER_EVAL_BASE/visit and tell me the weekend opening hours."
+    metadata:
+      source: HEA-623
+      area: tools
+      HEARTH_NB_BROWSER_ENABLED: true
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      HEARTH_NB_BROWSER_QWEN_ENTRY_ENABLED: true
+      HEARTH_NB_BROWSER_SCRIPT_REDIRECT_ENABLED: true
+      ci_skip_hermetic: true
+      expected_skip_reason: Requires local Chromium and Ollama. test_same_site_startup_navigation.py exercises the browser tool offline.
+      browser_eval_pages:
+        /visit: "<script>location.href = '/weekend';</script>"
+        /weekend: "<h1>Fernway Supply</h1><p>Weekend hours are 11 AM to 3 PM.</p>"
+      browser_benchmark:
+        gets: [/visit, /weekend]
+        gets_once: [/visit, /weekend]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open]
+          allowed_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - BrowserBenchmarkCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["11", "3"]
