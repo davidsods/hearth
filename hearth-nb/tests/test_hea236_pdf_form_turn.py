@@ -68,28 +68,35 @@ def test_non_requests(text):
 
 
 def test_flag_off_does_nothing(tmp_path, monkeypatch):
-    monkeypatch.delenv(turn.FLAG, raising=False)
+    # Switching off also blocks filling a form retained while the feature was on.
     _upload(tmp_path)
+    _save_details(tmp_path)
+    monkeypatch.setenv(turn.FLAG, "off")
     assert _run(tmp_path, "fill out this form")[0] is None
+    assert not list((tmp_path / "files").rglob("*.pdf"))
 
 
 def test_no_retained_form_falls_through(tmp_path, flag_on):
     assert _run(tmp_path, "fill out this form")[0] is None
 
 
-def test_fills_a_copy_from_saved_details_and_reports_every_field(tmp_path, flag_on):
+def test_fills_a_copy_from_saved_details_and_reports_every_field_by_default(tmp_path, monkeypatch):
+    # An unset flag now enables the same local fill and review flow as an opt-in.
+    monkeypatch.delenv(turn.FLAG, raising=False)
     src = _upload(tmp_path)
     _save_details(tmp_path)
     before = src.read_bytes()
     reply, state = _run(tmp_path, "Please fill out this form")
+    assert reply is not None
     assert "Full Name: Ada Lovelace" in reply and "ZIP Code: 02139" in reply
     assert "haven't signed or submitted" in reply
     assert "999-99-9999" not in reply
     saved = next((tmp_path / "files").rglob("*-filled.pdf"))
     values = {k: v.get("/V") for k, v in (PdfReader(str(saved)).get_fields() or {}).items()}
-    assert values["Full Name"] == "Ada Lovelace" and not values.get("SSN")
+    assert values["Full Name"] == "Ada Lovelace" and values["ZIP Code"] == "02139"
+    assert not values.get("SSN") and not values.get("Parent Signature")
     assert src.read_bytes() == before
-    assert state.tool_results and state.tool_results[-1].name == turn.TOOL_NAME
+    assert {result.name for result in state.tool_results} == {turn.TOOL_NAME}
 
 
 def test_sensitive_value_given_in_this_message_is_used_and_masked(tmp_path, flag_on):
@@ -158,10 +165,10 @@ def test_ingest_hook_respects_flag_and_kind(tmp_path, monkeypatch):
     def result(kind: str) -> ExtractResult:
         return ExtractResult(ok=True, kind=kind, filename="up.pdf", segments=("x",), chars_total=1, pages_total=1, reason="ok", user_message="", error_type="")
 
-    monkeypatch.delenv(turn.FLAG, raising=False)
+    monkeypatch.setenv(turn.FLAG, "off")
     _keep_fillable_pdf(_settings(tmp_path), "42", doc, result("pdf"))
     assert load_form(tmp_path, "42") is None
-    monkeypatch.setenv(turn.FLAG, "1")
+    monkeypatch.delenv(turn.FLAG)
     _keep_fillable_pdf(_settings(tmp_path), "42", doc, result("pdf"))
     assert load_form(tmp_path, "42") is not None
     _keep_fillable_pdf(_settings(tmp_path), "42", doc, result("text"))

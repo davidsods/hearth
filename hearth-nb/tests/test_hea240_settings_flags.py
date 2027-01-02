@@ -189,7 +189,7 @@ def test_side_by_side_engine_environment_and_launch(tmp_path: Path) -> None:
 
     harness = tmp_path / "main.swift"
     harness.write_text(
-        "import Foundation\nprivate enum SideBySideTest {" + policy +
+        "import Foundation\nimport CryptoKit\nprivate enum SideBySideTest {" + policy +
         "\nenum MacChecks {\n    nonisolated static func output(" + output + "\n}\n" + """
         let rewrite = "HEARTH_NB_REWRITE_ENABLED"
         let parent = [
