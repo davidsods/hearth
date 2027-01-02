@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2027-01-01T17:38:44.416679+00:00",
+  "base": "b65879c682ff542957e745d5c1fb21f98c633576",
+  "branch": "fix/hea-842",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2d255-6d1b-72b2-9816-5d42f21294c0",
+    "head": null,
+    "start": "8ca4884458eece01b17b4be38436c8adfb5e69d2"
+  },
+  "done_when": "In evals/features/hea818-privacy-history-runner.yaml and evals/features/hea746-what-left-your-mac-view.yaml, replace only the checks that require the local model to repeat the exact sentence \"Open What left your Mac in Hearth.\" with deterministic checks (e.g. the view opened or was referenced by name), leaving records, spoken and hidden fields unchanged; both cases pass their hermetic evals and the existing pytest for HEA-746 and HEA-818 passes. Change only: evals/features/hea818-privacy-history-runner.yaml, evals/features/hea746-what-left-your-mac-view.yaml, tests/test_hea506_mac_workspace.py. Name HEA-842 in an approved changed dataset so CI can identify the ticket's case. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. David Sotir approved edits to exactly `evals/features/hea818-privacy-history-runner.yaml`, `evals/features/hea746-what-left-your-mac-view.yaml` at 2027-01-01T08:44:00-08:00 (reason: Replace only the checks that require the local model to repeat the exact sentence \"Open What left your Mac in Hearth.\" with deterministic checks; leave records, spoken and hidden fields unchanged. Reviewer must verify that only the exact-sentence checks changed in those two files.), and every other existing eval dataset and everything under `evals/baselines/` and `hearth-nb/evals/baselines/` remain strictly off limits. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Operator answer for this slice (within the safety and protected-path rules): David approved on Jan 1, 2027 editing exactly these two existing eval files (hea818-privacy-history-runner.yaml and hea746-what-left-your-mac-view.yaml) to replace exact-sentence checks with deterministic ones. No other existing eval dataset may be edited, and nothing under evals/baselines/. David Sotir approved edits to exactly `evals/features/hea818-privacy-history-runner.yaml`, `evals/features/hea746-what-left-your-mac-view.yaml` at 2027-01-01T08:44:00-08:00 (reason: Replace only the checks that require the local model to repeat the exact sentence \"Open What left your Mac in Hearth.\" with deterministic checks; leave records, spoken and hidden fields unchanged. Reviewer must verify that only the exact-sentence checks changed in those two files.), and every other existing eval dataset and everything under `evals/baselines/` and `hearth-nb/evals/baselines/` remain strictly off limits. Edit only those exact existing eval files within the declared scope, and make only the changes covered by the operator's approval and ticket acceptance criteria. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2027-01-01T17:38:44.383868+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2027-01-01T17:39:01.354542+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "d592472411248b1da19cf9638cb42e668757befb",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-842 slice: Evals: replace the exact-sentence model checks in the hea818 and hea746 privacy-view cases with deterministic checks",
+  "worker": "codex"
+}
