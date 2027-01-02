@@ -17,7 +17,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BACKUP_ENABLED` | off | HEA-105 |  |
 | `HEARTH_NB_BAKEOFF_EXTENDED_CANDIDATES_ENABLED` | off | HEA-46 |  |
 | `HEARTH_NB_BILLS_LEDGER_ENABLED` | off | HEA-542 |  |
-| `HEARTH_NB_BRIEFING_ENABLED` | off | HEA-61 |  |
+| `HEARTH_NB_BRIEFING_ENABLED` | on | HEA-61 | HEA-451 |
 | `HEARTH_NB_BROWSER_ACTIONS_ENABLED` | on | HEA-289 | HEA-416 (Architecture review delegated by David Sotir, Dec 27, 2026) |
 | `HEARTH_NB_BROWSER_CLICK_BY_NAME_ENABLED` | off | HEA-658 |  |
 | `HEARTH_NB_BROWSER_CONFIRM_HANDOFF_ENABLED` | off | HEA-420 |  |

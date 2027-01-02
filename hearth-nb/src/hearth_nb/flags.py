@@ -105,7 +105,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_APPLE_NOTES_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-415"),
     FlagSpec("HEARTH_NB_BACKUP_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-105"),
     FlagSpec("HEARTH_NB_BILLS_LEDGER_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-542"),
-    FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-61"),
+    FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_STRICT, True, "HEA-61", default_on_approval="HEA-451"),
     FlagSpec(
         "HEARTH_NB_BROWSER_ACTIONS_ENABLED",
         FlagKind.OPT_OUT_UNSET,

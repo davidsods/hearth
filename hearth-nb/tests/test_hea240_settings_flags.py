@@ -189,7 +189,7 @@ def test_side_by_side_engine_environment_and_launch(tmp_path: Path) -> None:
 
     harness = tmp_path / "main.swift"
     harness.write_text(
-        "import Foundation\nprivate enum SideBySideTest {" + policy +
+        "import Foundation\nimport CryptoKit\nprivate enum SideBySideTest {" + policy +
         "\nenum MacChecks {\n    nonisolated static func output(" + output + "\n}\n" + """
         let rewrite = "HEARTH_NB_REWRITE_ENABLED"
         let parent = [
@@ -245,11 +245,12 @@ def test_side_by_side_engine_environment_and_launch(tmp_path: Path) -> None:
         """
     )
     exe = tmp_path / "launch-environment"
-    subprocess.run(
+    compilation = subprocess.run(
         ["swiftc", "-swift-version", "5", "-module-cache-path", str(tmp_path / "modules"),
          str(harness), "-o", str(exe)],
-        check=True, capture_output=True, text=True, timeout=180,
+        capture_output=True, text=True, timeout=180,
     )
+    assert compilation.returncode == 0, compilation.stderr
     result = subprocess.run(
         [str(exe), str(resources), str(bundled_package), str(tmp_path)],
         check=True, capture_output=True, text=True, timeout=30,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,13 +21,14 @@ from hearth_nb_dev.eval.calendar_fixture import _parse_event
 
 async def run_briefing_fixture(data_dir: Path, chat_id: str, fixture: dict[str, Any]) -> str:
     if not nb_briefing_enabled():
-        raise AssertionError("The synthetic briefing case must opt in")
+        raise AssertionError("Daily briefing is disabled in the synthetic profile")
     now = datetime.fromisoformat(fixture["now"])
     tz = fixture["timezone"]
     zone = ZoneInfo(tz)
     local = now.astimezone(zone)
     schedule_changes = fixture.get("schedule_changes", [])
-    clock = now - timedelta(seconds=1) if schedule_changes else now
+    schedule_lifecycle = fixture.get("schedule_lifecycle", False)
+    clock = now - timedelta(seconds=1) if schedule_changes or schedule_lifecycle else now
     calendar_backend = calendar_read.FakeCalendarBackend(
         [_parse_event(item, tz=zone) for item in fixture.get("events", [])],
         permission=fixture.get("calendar_permission", "granted"),
@@ -37,6 +39,10 @@ async def run_briefing_fixture(data_dir: Path, chat_id: str, fixture: dict[str, 
     )
     google_events = tuple(_parse_event(item, tz=zone) for item in fixture.get("google_events", []))
     google_result = "Synthetic Google Calendar permission denied" if fixture.get("google_denied") else google_events
+    google_flag = nullcontext() if schedule_lifecycle else patch(
+        "hearth_nb.google.flags.nb_google_connect_enabled",
+        return_value=any(key in fixture for key in ("google_events", "google_denied")),
+    )
     delivered: list[tuple[str, str]] = []
     attempts = 0
 
@@ -55,9 +61,7 @@ async def run_briefing_fixture(data_dir: Path, chat_id: str, fixture: dict[str, 
         patch.object(settings, "get_settings", return_value=fixture_settings),
         patch.object(calendar_read, "_TEST_BACKEND", calendar_backend),
         patch.object(mail, "_TEST_BACKEND", mail_backend),
-        patch("hearth_nb.google.flags.nb_google_connect_enabled", return_value=any(
-            key in fixture for key in ("google_events", "google_denied")
-        )),
+        google_flag,
         patch("hearth_nb.google.api.list_google_calendar_events", return_value=google_result),
         patch("nanobot.cron.service._now_ms", side_effect=lambda: int(clock.timestamp() * 1000)),
     ):
@@ -85,8 +89,25 @@ async def run_briefing_fixture(data_dir: Path, chat_id: str, fixture: dict[str, 
             service = new_service()
             await service.start()
             try:
+                if schedule_lifecycle:
+                    await service._cron._on_timer()
+                    assert service.store.get() is None and not delivered
+                    refusal = await service.configure(chat_id="43", hour=local.hour, minute=local.minute, tz=tz)
+                    assert "Only the Hearth owner" in refusal
+                    assert service.store.get() is None and not delivered
                 await service.configure(chat_id=chat_id, hour=local.hour, minute=local.minute, tz=tz)
-                if schedule_changes:
+                if schedule_lifecycle:
+                    await service.stop()
+                    drop_hearth_db_handle(db_path)
+                    service = new_service()
+                    await service.start()
+                    schedule = service.store.get()
+                    assert schedule is not None and schedule.enabled and schedule.chat_id == chat_id
+                    assert not delivered
+                    clock = now
+                    await service._cron._on_timer()
+                    assert len(delivered) == 1 and delivered[0][0] == chat_id
+                elif schedule_changes:
                     clock = now
                     await service._cron._on_timer()
                     assert len(delivered) == 1, "The initial scheduled briefing must deliver"
@@ -121,6 +142,9 @@ async def run_briefing_fixture(data_dir: Path, chat_id: str, fixture: dict[str, 
                         if len(delivered) != 1 or attempts != 2:
                             raise AssertionError("Expected the scheduled retry to deliver after restart")
                     await service._cron.run_job("hearth-briefing", force=True)
+                    if schedule_lifecycle:
+                        schedule = service.store.get()
+                        assert schedule is not None and schedule.last_fired_local_date == local.date().isoformat()
                 finally:
                     await service.stop()
         finally:

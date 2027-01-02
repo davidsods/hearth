@@ -6,12 +6,14 @@ import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from hearth_nb.briefing.runtime import (
     BriefingService,
+    get_briefing_service,
     nb_briefing_enabled,
     parse_briefing_local_time,
     reset_briefing_service_for_tests,
@@ -31,14 +33,20 @@ def _reset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     reset_briefing_service_for_tests()
 
 
-def test_phrasing_and_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_phrasing_and_flag_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = SimpleNamespace(data_dir=tmp_path, telegram_allowed_chat_ids=(42,))
+    prompt = "send me a morning briefing at 7"
     monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "true")
     assert user_message_requests_briefing_action("send me a briefing every morning at 7:30")
     assert classify_turn_intent("stop the morning briefing") == TurnIntent.BRIEFING
     assert parse_briefing_local_time("move my briefing to 8") == (8, 0)
-    monkeypatch.delenv("HEARTH_NB_BRIEFING_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "0")
     assert not nb_briefing_enabled()
-    assert classify_turn_intent("send me a morning briefing at 7") != TurnIntent.BRIEFING
+    assert classify_turn_intent(prompt) != TurnIntent.BRIEFING
+    assert get_briefing_service(settings) is None
+
+    monkeypatch.delenv("HEARTH_NB_BRIEFING_ENABLED")
+    assert classify_turn_intent(prompt) == TurnIntent.BRIEFING
 
 
 def test_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
