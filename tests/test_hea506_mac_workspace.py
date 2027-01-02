@@ -150,6 +150,25 @@ def test_hea550_retry_only_clears_the_original_draft_after_success(workspace_hos
                                    "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
 
 
+@requires_swift
+@pytest.mark.timeout(240)  # Allow the shared Swift build and the native journey.
+def test_hea695_workspace_reply_stays_in_originating_chat(workspace_host, tmp_path):
+    _, binary, guards = workspace_host
+    case = yaml.safe_load((ROOT / "evals/features/hea695-mac-chat-workspace-wiring.yaml").read_text())["cases"][0]
+    fixture = tmp_path / "one-turn.json"
+    fixture.write_text(json.dumps({
+        **case["metadata"]["workspace"],
+        "prompt": case["inputs"]["prompt"],
+        "preview": case["evaluators"][1]["HearthBehaviorCheck"]["exact_text"],
+    }))
+    subprocess.run([
+        str(binary), "one-turn-preview", str(fixture), str(tmp_path / "profile"), str(guards),
+        sys.executable,
+    ], check=True, timeout=40, env={"HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path),
+                                   "XDG_CONFIG_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+                                   "PATH": "/usr/bin:/bin"})
+
+
 @pytest.fixture(scope="module")
 def delete_confirmation_binary(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("delete-confirmation")
@@ -370,7 +389,13 @@ def test_first_launch_completion_hands_off_to_workspace(workspace_host, workspac
 def test_early_meeting_check_lives_in_its_own_chat(workspace_host, tmp_path):
     """HEA-509: card, approval, one update per chat, restart, notification target and failures."""
     _, binary, guards = workspace_host
-    subprocess.run([str(binary), "early-meeting", str(tmp_path), str(guards), sys.executable], check=True, timeout=60)
+    subprocess.run([
+        str(binary), "early-meeting", str(tmp_path / "profile"), str(guards), sys.executable,
+        "-hearth.macChatOneTurn.enabled", "NO",
+    ], check=True, timeout=60, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
 
 
 @requires_swift

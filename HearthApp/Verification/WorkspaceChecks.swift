@@ -36,6 +36,10 @@ private struct Fixture: Decodable {
             try await checkModelLoading(arguments)
             return
         }
+        if arguments[0] == "one-turn-preview" {
+            try await checkOneTurnPreview(arguments)
+            return
+        }
         if arguments[0] == "recovery" {
             try await checkRecovery(arguments)
             return
@@ -804,6 +808,152 @@ private struct Fixture: Decodable {
                 precondition(saved.map(\.content) == [scenario.prompt, scenario.reply])
             }
         }
+    }
+
+    @MainActor private static func checkOneTurnPreview(_ arguments: [String]) async throws {
+        struct Scenario: Decodable {
+            let prompt, preview, other_prompt, local_reply, check_reply, retry_message: String
+            let mail_scope: ConnectionScopes.Mailbox
+        }
+        let fixture = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: arguments[1])))
+        let support = URL(fileURLWithPath: arguments[2], isDirectory: true)
+        let root = URL(fileURLWithPath: arguments[3], isDirectory: true)
+        let python = URL(fileURLWithPath: arguments[4])
+        let pdf = support.appendingPathComponent("Missing notes.pdf")
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: WorkspaceChats.oneTurnFlag)
+        defaults.set(true, forKey: WorkspaceChats.attachmentsFlag)
+        defaults.set(true, forKey: "hearth.macChatPendingMessage.enabled")
+        try ConnectionScopes(email: fixture.mail_scope).save(in: support)
+
+        var checkAnswer: String? = ""
+        var checksEnabled = true
+        var lastCheck: [String: String]?
+        var requests: [WorkspaceChats.OneTurnRequest] = []
+        func make(_ handler: WorkspaceChats.OneTurnHandler? = nil) -> WorkspaceChats {
+            WorkspaceChats(support: support, reply: { _ in
+                .init(role: "assistant", content: fixture.local_reply)
+            }, oneTurnHandler: handler, guardRoot: root, python: python, runtime: .init(
+                enabled: { checksEnabled },
+                run: { payload in
+                    lastCheck = payload
+                    guard let checkAnswer else { throw URLError(.timedOut) }
+                    return checkAnswer
+                }
+            ))
+        }
+        func reply(_ request: WorkspaceChats.OneTurnRequest) -> WorkspaceChats.OneTurnReply {
+            requests.append(request)
+            precondition(lastCheck == ["action": "say", "phase": "classify", "chat": request.chat, "text": request.text],
+                         "The check must see the same turn before the preview handler.")
+            return .init(chat: request.chat, id: request.id, text: fixture.preview)
+        }
+        func chat(_ store: WorkspaceChats, _ id: URL) -> WorkspaceChats.Chat {
+            guard let chat = store.chats.first(where: { $0.id.lastPathComponent == id.lastPathComponent }) else {
+                fatalError("Missing fixture chat after opening the workspace.")
+            }
+            return chat
+        }
+        func expect(_ store: WorkspaceChats, _ id: URL, _ contents: [String]) throws {
+            precondition(chat(store, id).messages.map(\.content) == contents, "Unexpected chat transcript.")
+            let disk = try FirstLocalChatHistory.read(from: id)
+            precondition(disk.map(\.content) == contents, "Unexpected saved transcript.")
+        }
+        func send(_ text: String, _ store: WorkspaceChats, _ id: URL) async {
+            let current = chat(store, id).id
+            store.setDraft(text, in: current)
+            await store.send(in: current)
+        }
+
+        let disabled = make(reply)
+        let other = disabled.create()!
+        await send(fixture.other_prompt, disabled, other)
+        try expect(disabled, other, [fixture.other_prompt, fixture.local_reply])
+        precondition(requests.isEmpty, "The default-off flag let a turn reach the handler.")
+        disabled.prepareToQuit()
+
+        defaults.set(true, forKey: WorkspaceChats.oneTurnFlag)
+        let gated = make(reply)
+        let origin = gated.create()!
+        checkAnswer = fixture.check_reply
+        await send(fixture.prompt, gated, other)
+        checkAnswer = nil
+        await send(fixture.prompt, gated, other)
+        checkAnswer = ""
+        gated.setAttachment(pdf, in: chat(gated, other).id)
+        await send(fixture.prompt, gated, other)
+        let attached = chat(gated, other)
+        precondition(attached.attachmentIssue?.contains("couldn’t read this PDF") == true)
+        precondition(attached.draft == fixture.prompt)
+        let otherHistory = [
+            fixture.other_prompt, fixture.local_reply, fixture.prompt, fixture.check_reply,
+            fixture.prompt, fixture.local_reply,
+        ]
+        try expect(gated, other, otherHistory)
+
+        checksEnabled = false
+        let noChecks = make(reply)
+        let ordinary = noChecks.create()!
+        await send(fixture.other_prompt, noChecks, ordinary)
+        try expect(noChecks, ordinary, [fixture.other_prompt, fixture.local_reply])
+        checksEnabled = true
+        precondition(requests.isEmpty, "A turn without a successful empty check reached the handler.")
+
+        let draft = "  " + fixture.prompt + "  "
+        let unavailable = make()
+        unavailable.load()
+        await send(draft, unavailable, origin)
+        let failed = chat(unavailable, origin)
+        precondition(failed.sendIssue?.rawValue == fixture.retry_message && failed.canSend,
+                     "The unavailable handler must offer retry and keep the draft ready.")
+        precondition(failed.draft == draft && failed.pendingMessage == nil)
+        try expect(unavailable, origin, [])
+        unavailable.prepareToQuit()
+
+        for wrongChat in [true, false] {
+            let mismatch = make { request in
+                let valid = reply(request)
+                return wrongChat
+                    ? .init(chat: other.lastPathComponent, id: valid.id, text: valid.text)
+                    : .init(chat: valid.chat, id: UUID(), text: valid.text)
+            }
+            mismatch.load()
+            precondition(chat(mismatch, origin).draft == draft)
+            await mismatch.send(in: chat(mismatch, origin).id)
+            precondition(chat(mismatch, origin).sendIssue?.rawValue == fixture.retry_message)
+            precondition(chat(mismatch, origin).draft == draft)
+            try expect(mismatch, origin, [])
+            try expect(mismatch, other, otherHistory)
+        }
+
+        var cancel: () -> Void = {}
+        let cancelled = make { request in
+            let valid = reply(request)
+            cancel()
+            return valid
+        }
+        cancel = { cancelled.prepareToQuit() }
+        cancelled.load()
+        let accepted = await cancelled.send(in: chat(cancelled, origin).id)
+        precondition(!accepted && chat(cancelled, origin).draft == draft)
+        try expect(cancelled, origin, [])
+
+        let retry = make(reply)
+        retry.load()
+        precondition(chat(retry, origin).draft == draft && chat(retry, origin).canSend)
+        await retry.send(in: chat(retry, origin).id)
+        try expect(retry, origin, [fixture.prompt, fixture.preview])
+        precondition(chat(retry, origin).draft.isEmpty && chat(retry, origin).sendIssue == nil)
+        retry.prepareToQuit()
+
+        let reopened = make()
+        reopened.load()
+        try expect(reopened, origin, [fixture.prompt, fixture.preview])
+        try expect(reopened, other, otherHistory)
+        precondition(chat(reopened, origin).messages.map(\.role) == ["user", "assistant"])
+        precondition(chat(reopened, origin).draft.isEmpty)
+        precondition(requests.allSatisfy { $0.chat == origin.lastPathComponent && $0.text == fixture.prompt })
+        precondition(Set(requests.map(\.id)).count == 4, "Each attempt needs a distinct turn ID.")
     }
 
     @MainActor private static func checkRecovery(_ arguments: [String]) async throws {
