@@ -30,7 +30,7 @@ _COMPOUND = re.compile(
 _LIST_ONLY = re.compile(
     r"^\s*(?:what\s+reminders\s+do\s+i\s+have|"
     r"what(?:'s|s|\s+are)\s+(?:on\s+)?my\s+reminders|"
-    r"(?:please\s+)?(?:list|show)(?:\s+me)?\s+(?:my\s+)?reminders)\b.*$",
+    r"(?:please\s+)?(?:list|show)(?:\s+me)?\s+(?:my\s+)?reminders)\b(?P<tail>.*)$",
     re.IGNORECASE,
 )
 _CANCEL = re.compile(
@@ -106,6 +106,14 @@ def _named_apple(ctx: TurnContext) -> bool:
 
 def parse_list_reminder_request(text: str) -> bool:
     return _LIST_ONLY.match(text or "") is not None
+
+
+def _lists_apple_reminders(text: str) -> bool:
+    from hearth_nb.apple_reminders import apple_reminders_listing_enabled
+
+    match = _LIST_ONLY.match(text.strip().replace("’", "'"))
+    # The SQLite parser also accepts trailing clauses. Require a standalone request for native reads.
+    return match is not None and not match["tail"].strip(" \t.!?") and apple_reminders_listing_enabled()
 
 
 def parse_cancel_reminder_request(text: str) -> str | None:
@@ -196,11 +204,11 @@ class ReminderEarlyHandler:
         from hearth_nb.reminders.routing import reminder_tool_allowlist
         from hearth_nb.reminders.runtime import nb_reminders_enabled
 
+        text = ctx.user_text or ""
         if not nb_reminders_enabled():
-            return False
+            return _lists_apple_reminders(text)
         if pending.answered_request(ctx.chat_id, ctx.user_id, ctx.user_text or "") is not None:
             return True
-        text = ctx.user_text or ""
         allow = reminder_tool_allowlist(text)
         if parse_list_reminder_request(text):
             return allow == frozenset({"list_reminders"})
@@ -223,6 +231,16 @@ class ReminderEarlyHandler:
             return None
 
         text = ctx.user_text or ""
+        if _lists_apple_reminders(text):
+            if ctx.trace_channel == "telegram" and not re.fullmatch(r"[1-9][0-9]*", ctx.chat_id):
+                return HandlerResult(reply="Ask in a private chat to see your Apple Reminders.")
+
+            from hearth_nb.apple_reminders import list_open_apple_reminders
+            from hearth_nb.egress_policy import to_thread_with_context
+
+            reply = await to_thread_with_context(list_open_apple_reminders)
+            return HandlerResult(reply=reply, remember_history=False)
+
         svc = get_reminder_service(ctx.settings)
         if svc is None:
             return None

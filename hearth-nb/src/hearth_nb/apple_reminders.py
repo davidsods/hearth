@@ -10,9 +10,11 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+from hearth_nb import connection_scopes
 from hearth_nb.apple_reminders_idempotency import (
     AppleReminderWriteIdempotency,
     abandon_apple_reminder_approval,
@@ -45,6 +47,10 @@ _MSG_ASK_BACKEND = (
     "Say which one and repeat the reminder."
 )
 _EK_REMINDER_ENTITY = 1
+# EventKit uses 3 for both legacy Authorized and FullAccess.
+_EK_FULL_ACCESS = 3
+_LIST_FETCH_TIMEOUT_SECONDS = 5
+_MSG_LIST_UNAVAILABLE = "I couldn't read Apple Reminders right now. Try again later."
 _APPLE_NAMED = re.compile(
     r"\b(?:apple\s+reminders?|reminders?\s+app|macos\s+reminders?|in\s+apple)\b",
     re.I,
@@ -115,6 +121,58 @@ def _hearth_reminders_on() -> bool:
     from hearth_nb.reminders.runtime import nb_reminders_enabled
 
     return nb_reminders_enabled()
+
+
+def apple_reminders_listing_enabled() -> bool:
+    return (
+        connection_scopes.enabled()
+        and nb_apple_reminders_enabled()
+        and not _hearth_reminders_on()
+    )
+
+
+def list_open_apple_reminders() -> str:
+    """Read open reminders after checking current Connections consent and macOS access."""
+    if not apple_reminders_listing_enabled():
+        return _MSG_LIST_UNAVAILABLE
+    if not connection_scopes.reminders_connected():
+        return connection_scopes.REMINDERS_MISSING
+    if sys.platform != "darwin":
+        return _MSG_LIST_UNAVAILABLE
+
+    try:
+        import EventKit  # type: ignore[import-not-found]
+
+        event_store = EventKit.EKEventStore
+        if event_store.authorizationStatusForEntityType_(_EK_REMINDER_ENTITY) != _EK_FULL_ACCESS:
+            return _MSG_PERMISSION
+
+        store = event_store.alloc().init()
+        predicate = store.predicateForIncompleteRemindersWithDueDateStarting_ending_calendars_(
+            None, None, None
+        )
+        finished = Event()
+        reminders = None
+
+        def receive(rows: Any) -> None:
+            nonlocal reminders
+            reminders = rows
+            finished.set()
+
+        request = store.fetchRemindersMatchingPredicate_completion_(predicate, receive)
+        if not finished.wait(_LIST_FETCH_TIMEOUT_SECONDS):
+            store.cancelFetchRequest_(request)
+            return _MSG_LIST_UNAVAILABLE
+        if reminders is None:
+            return _MSG_LIST_UNAVAILABLE
+        titles = [str(reminder.title() or "Untitled reminder") for reminder in reminders]
+    except Exception:
+        logger.warning("Apple Reminders listing failed")
+        return _MSG_LIST_UNAVAILABLE
+
+    if not titles:
+        return "No open reminders in Apple Reminders."
+    return "Open Apple Reminders:\n" + "\n".join(f"- {title}" for title in titles)
 
 
 def apple_reminders_require_persisted_approvals() -> bool:
