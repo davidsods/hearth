@@ -15,7 +15,7 @@ private struct Fixture: Decodable {
             do { try await runChecks(); exit(0) }
             catch { fputs("\(error)\n", stderr); exit(1) }
         }
-        if ["reopen", "connect-offer", "privacy-history", "activity", "app-lock-setting", "settings-appearance", "delete-confirmation"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+        if ["reopen", "connect-offer", "privacy-history", "activity", "day-one-ideas", "app-lock-setting", "settings-appearance", "delete-confirmation"].contains(CommandLine.arguments.dropFirst().first ?? "") {
             NSApplication.shared.setActivationPolicy(.accessory)
             NSApplication.shared.run()
         }
@@ -94,6 +94,10 @@ private struct Fixture: Decodable {
         }
         if arguments[0] == "privacy-history" {
             try await checkPrivacyHistory(arguments)
+            return
+        }
+        if arguments[0] == "day-one-ideas" {
+            try await checkDayOneIdeas(arguments)
             return
         }
         if arguments[0] == "connect-offer" {
@@ -346,6 +350,111 @@ private struct Fixture: Decodable {
         }
         preferences.removeObject(forKey: preference)
         _ = await waitFor(["Connections"], excluding: [title, "Privacy history is unavailable."])
+    }
+
+    @MainActor private static func checkDayOneIdeas(_ args: [String]) async throws {
+        let support = URL(fileURLWithPath: args[1], isDirectory: true)
+        let mail = try JSONDecoder().decode([String: String].self, from: Data(args[5].utf8))
+        let project = mail.first { $0.value == "Projects" }!.key
+        let archive = mail.first { $0.value == "Archive" }!.key
+        let outside = mail.first { $0.value == "INBOX" }!.key
+        func path(_ name: String) -> URL { support.appendingPathComponent(name) }
+        let store = WorkspaceChats(
+            support: support, reply: { _ in preconditionFailure("Choosing an idea sent a message") },
+            guardRoot: URL(fileURLWithPath: args[2]), python: URL(fileURLWithPath: args[3]),
+            runtime: .init(enabled: { false })
+        )
+        let original = store.create()!, other = store.create()!
+        let window = NSPanel(contentRect: NSRect(x: -30000, y: -30000, width: 920, height: 640),
+                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.ignoresMouseEvents = true
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func nodes() -> [NSObject] {
+            guard let host = window.contentView else { return [] }
+            host.layoutSubtreeIfNeeded()
+            return descendants(host)
+        }
+        func labels(_ node: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap {
+                attribute(node, $0) as? String
+            }
+        }
+        func review(_ subject: String) -> String { "Review the email “\(subject)”" }
+        func visible(_ text: String) -> Bool { nodes().contains { labels($0).contains(text) } }
+        func waitFor(_ description: String, _ predicate: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while !predicate() {
+                precondition(ContinuousClock.now < deadline,
+                             "Missing \(description) in workspace: \(nodes().flatMap(labels))")
+                await Task.yield()
+            }
+        }
+        func show() async {
+            window.contentView = NSHostingView(rootView: MacWorkspace(store: store))
+            store.open(chat: original.lastPathComponent, update: "")
+            window.orderFront(nil)
+            window.display()
+            await waitFor("chat composer") { visible("Send") }
+        }
+        func select(_ box: String?) throws {
+            try ConnectionScopes(email: box.map { .init(account: "test", label: $0, path: [$0]) }).save(in: support)
+        }
+        func configure(_ value: String?) throws {
+            let flags = """
+                HEARTH_NB_MAC_CHECKS_ENABLED=1
+                HEARTH_NB_CONNECTION_SCOPES=1
+                HEARTH_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
+
+                """ + (value.map { "\(args[4])=\($0)\n" } ?? "")
+            try flags.write(to: path(".env"), atomically: true, encoding: .utf8)
+        }
+        func chat(_ id: URL) -> WorkspaceChats.Chat { store.chats.first { $0.id == id }! }
+
+        try select("Projects")
+        for value in [nil, "0"] as [String?] {
+            try configure(value)
+            await show()
+            precondition(!visible(review(project)) && !FileManager.default.fileExists(atPath: path("reads").path))
+        }
+        try configure("1")
+        try select(nil)
+        await show()
+        precondition(!visible(review(project)) && !FileManager.default.fileExists(atPath: path("reads").path))
+
+        try select("Projects")
+        await show()
+        await waitFor("selected mailbox idea") { visible(review(project)) }
+        precondition(!visible(review(outside)) && !visible(review(archive)))
+        let button = nodes().first { labels($0).contains(review(project)) }!
+        let press = NSSelectorFromString("accessibilityPerformPress")
+        store.setDraft("Keep this draft", in: original)
+        _ = button.perform(press)
+        precondition(chat(original).draft == "Keep this draft")
+        store.setDraft("", in: original)
+        let draft = "Summarize the email with subject “\(project)”."
+        await waitFor("idea in composer") {
+            if chat(original).draft.isEmpty {
+                _ = nodes().first { labels($0).contains(review(project)) }?.perform(press)
+            }
+            return visible(draft)
+        }
+        let saved = try FirstLocalChatHistory.read(from: original)
+        precondition(chat(original).draft == draft && chat(original).messages.isEmpty && saved.isEmpty)
+
+        // Hold a real helper response in the Mail fixture while changing chat and mailbox.
+        try Data().write(to: path("hold"))
+        await show()
+        await waitFor("Mail read in progress") { FileManager.default.fileExists(atPath: path("pending").path) }
+        store.open(chat: other.lastPathComponent, update: "")
+        try select("Archive")
+        let gate = try FileHandle(forWritingTo: path("release"))
+        try gate.write(contentsOf: Data([1]))
+        try gate.close()
+        await waitFor("new mailbox idea") { visible(review(archive)) }
+        precondition(FileManager.default.fileExists(atPath: path("released").path))
+        precondition(!visible(review(project)) && !visible(review(outside)) && chat(other).draft.isEmpty)
     }
 
     @MainActor private static func checkConnectOffer(_ args: [String]) async throws {

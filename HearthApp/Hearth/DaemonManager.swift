@@ -1268,8 +1268,27 @@ final class DaemonManager {
 
     /// Only the settings the check needs, on top of the health check's allowlist. No secrets.
     var macCheckSettings: [String: String] {
-        let keys: Set = ["HEARTH_NB_MAC_CHECKS_ENABLED", "HEARTH_NB_CONNECTION_SCOPES", "HEARTH_HEARTH_DB", "HEARTH_USER_TIMEZONE"]
+        let keys: Set = ["HEARTH_NB_MAC_CHECKS_ENABLED", "HEARTH_NB_CONNECTION_SCOPES", "HEARTH_HEARTH_DB",
+                         "HEARTH_USER_TIMEZONE", Self.dayOneIdeasFlag]
         return environmentByReadingEnvFile(base: ProcessInfo.processInfo.environment, file: paths.envFile).filter { keys.contains($0.key) }
+    }
+
+    private static let dayOneIdeasFlag = "HEARTH_NB_DAY_ONE_IDEAS_ENABLED"
+
+    var macDayOneIdeasEnabled: Bool {
+        let setting = macCheckSettings[Self.dayOneIdeasFlag]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return ["1", "true", "yes", "on"].contains(setting)
+    }
+
+    struct MacDayOneIdea: Decodable {
+        let text, draft: String
+    }
+
+    func macDayOneIdeas() async throws -> [MacDayOneIdea] {
+        struct Reply: Decodable { let ideas: [MacDayOneIdea] }
+        let line = try await macHelper("mac-check", input: JSONEncoder().encode(["action": "day_one_ideas"]))
+        return try JSONDecoder().decode(Reply.self, from: line).ideas
     }
 
     struct MacCheckReply: Decodable {

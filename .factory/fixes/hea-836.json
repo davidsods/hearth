@@ -1,0 +1,40 @@
+{
+  "accounting_since": "2027-01-01T13:05:35.653152+00:00",
+  "base": "09597adbb625a5c7c5f6367123a8a2ca8f3c123e",
+  "branch": "fix/hea-836",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2d15b-3bbf-7de2-b947-a49baa9b542a",
+    "head": null,
+    "start": "45bf45f8a718c6967d32387a4ed65eb5bbcc0608"
+  },
+  "done_when": "Keep HEARTH_MCP_ENABLED off by default. With the flag enabled, require OS-level network confinement before launching a configured stdio MCP server, including during discovery. Prove on macOS with a synthetic server and local listeners that the child can list tools and complete an eligible stdio read while its direct, proxy, and DNS traffic is blocked. Prove the child never starts when confinement is unavailable or fails. Exercise the existing Hearth OS egress launch context in the Mac proof. Keep the new case model-free, preserve the existing discovery and revocation cases, and record any extra synthetic test or fixture paths for review. Change only: hearth-nb/src/hearth_nb/mcp/client.py, hearth-nb/src/hearth_nb/os_egress.py, hearth-nb-dev/src/hearth_nb_dev/eval/nb_mock_replay.py, evals/features/hea836-mcp-stdio-egress.yaml. Add a NEW eval case at evals/features/hea836-mcp-stdio-egress.yaml naming HEA-836. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/. Follow the focused pytest command in the worker brief (each run uses its own --basetemp and never stages .pytest-forge-tmp).",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 0,
+  "kind": "fix",
+  "round": 1,
+  "status": "working",
+  "steps": [
+    {
+      "at": "2027-01-01T13:05:35.631145+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2027-01-01T13:05:45.608410+00:00",
+      "round": 1,
+      "step": "resume"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "6377f4fe47d33a584d2998509b244e6c962f2423",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_tracking": true,
+  "why": "HEA-836 slice: Follow-up for HEA-820: Follow-up for HEA-772: Connectors: use read-only tools from a local MCP server the user adds",
+  "worker": "codex"
+}
