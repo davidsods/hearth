@@ -595,7 +595,7 @@ struct MacWorkspace: View {
                                  listCalendars: listCalendars,
                                  connectingPersonalSource: $connectingPersonalSource,
                                  preferredConnection: preferredConnection,
-                                 starterPreviewChat: origin.map(starterChatKey)) {
+                                 starterPreviewChat: origin.map(starterChatKey), navigation: navigation) {
                 if let origin { loadStarterPreview(in: origin) }
             }
         case .activity:
@@ -1755,6 +1755,7 @@ private struct WorkspaceConnections: View {
     @Binding var connectingPersonalSource: Bool
     let preferredConnection: FirstLaunchConnection?
     let starterPreviewChat: String?
+    let navigation: SettingsNavigation?
     let onStarterConnection: () -> Void
     @State private var scopes = ConnectionScopes()
     @State private var outcomes: [FirstLaunchConnection: FirstLaunchOutcome] = [:]
@@ -1770,6 +1771,8 @@ private struct WorkspaceConnections: View {
     @State private var engineReadiness: ConnectionEngineReadiness?
     @State private var engineStart: EngineStart = .idle
     @State private var readinessCheck = 0
+    @State private var accessChoicesDeadline: ContinuousClock.Instant?
+    @State private var accessChoicesTimedOut = false
     @AppStorage(MacWorkspace.startConnectionsEngineFlag) private var startEngineEnabled = false
     @AppStorage(MacWorkspace.connectFilesFlag) private var wholeServiceConnectionsEnabled = true
     @AppStorage(MacWorkspace.connectPersonalSourcesFlag) private var connectPersonalSourcesEnabled = true
@@ -1839,6 +1842,17 @@ private struct WorkspaceConnections: View {
                 let readiness = await DaemonManager.shared.connectionEngineReadiness()
                 guard !Task.isCancelled else { return }
                 engineReadiness = readiness
+                let now = ContinuousClock.now
+                var nextCheck = now + .seconds(3)
+                if case .waitingForAccessChoices = readiness {
+                    let deadline = accessChoicesDeadline ?? (now + .seconds(15))
+                    accessChoicesDeadline = deadline
+                    accessChoicesTimedOut = now >= deadline
+                    if !accessChoicesTimedOut { nextCheck = min(nextCheck, deadline) }
+                } else {
+                    accessChoicesDeadline = nil
+                    accessChoicesTimedOut = false
+                }
                 if case .starting = engineStart {
                     scopeDatabase = nil
                 } else if case .ready(let database) = readiness {
@@ -1847,12 +1861,19 @@ private struct WorkspaceConnections: View {
                     if case .verifying = engineStart { engineStart = .idle }
                 } else {
                     scopeDatabase = nil
-                    if case .verifying(let deadline) = engineStart, ContinuousClock.now >= deadline {
-                        engineStart = .failed("Hearth ran out of time checking your saved access choices.")
+                    if case .verifying(let deadline) = engineStart, now >= deadline {
+                        if case .waitingForAccessChoices = readiness {
+                            engineStart = .idle
+                        } else {
+                            engineStart = .failed("Hearth ran out of time checking your saved access choices.")
+                        }
                     }
                 }
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(until: nextCheck, clock: .continuous)
             }
+        }
+        .onChange(of: engineStatus) { _, status in
+            AccessibilityNotification.Announcement(status).post()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if enforced { Task { await refresh() } }
@@ -1884,29 +1905,41 @@ private struct WorkspaceConnections: View {
             Text("This removes Hearth’s folder index entries and cached file contents on this Mac. Your original files, mail, calendar events, drafts, and connection choices stay in place.")
         }
     }
+    private var engineStatus: String {
+        if enforced { return "Saved access choices loaded." }
+        if case .starting = engineStart { return "Starting Hearth’s engine…" }
+        if case .legacyRunning = engineReadiness {
+            return "Connections need Hearth's current engine, which isn't running on this Mac."
+        }
+        if accessChoicesTimedOut { return "Hearth couldn't load your access choices." }
+        switch engineStart {
+        case .verifying: return "Checking your saved access choices…"
+        case .failed(let message): return message
+        case .starting, .idle:
+            switch engineReadiness {
+            case .stopped: return "Hearth’s engine isn’t running."
+            case .waitingForAccessChoices:
+                return "Hearth’s engine is running and is still checking your saved access choices."
+            default: return "Checking whether Hearth’s engine is running…"
+            }
+        }
+    }
+
     @ViewBuilder
     private var engineRecovery: some View {
+        Text(engineStatus)
         switch engineStart {
         case .starting:
-            Text("Starting Hearth’s engine…")
+            EmptyView()
         case .verifying:
-            Text("Checking your saved access choices…")
+            if case .legacyRunning = engineReadiness { advancedSettingsButton }
         case .idle, .failed:
-            if case .failed(let message) = engineStart {
-                Text(message)
-            } else {
-                switch engineReadiness {
-                case .stopped:
-                    Text("Hearth’s engine isn’t running.")
-                case .waitingForAccessChoices:
-                    Text("Hearth’s engine is running and is still checking your saved access choices.")
-                default:
-                    Text("Checking whether Hearth’s engine is running…")
-                }
+            if case .legacyRunning = engineReadiness {
+                if case .failed(let message) = engineStart { Text(message) }
+                advancedSettingsButton
             }
             HStack {
-                if startEngineEnabled, case .stopped = engineReadiness,
-                   DaemonManager.shared.activeEngineConfig().kind == .nb {
+                if canStartEngine {
                     Button("Start Hearth", action: startEngine)
                         .accessibilityLabel("Start Hearth")
                 }
@@ -1919,8 +1952,23 @@ private struct WorkspaceConnections: View {
         }
     }
 
+    @ViewBuilder
+    private var advancedSettingsButton: some View {
+        if let navigation {
+            Button("Open Advanced Settings", action: navigation.openAdvanced)
+        }
+    }
+
+    private var canStartEngine: Bool {
+        guard startEngineEnabled, DaemonManager.shared.activeEngineConfig().kind == .nb else { return false }
+        switch engineReadiness {
+        case .stopped, .legacyRunning: return true
+        default: return false
+        }
+    }
+
     private func startEngine() {
-        guard startEngineEnabled, case .stopped = engineReadiness else { return }
+        guard canStartEngine else { return }
         switch engineStart {
         case .starting, .verifying: return
         case .idle, .failed: break
@@ -2244,6 +2292,7 @@ private struct WorkspaceConnections: View {
             personalSourceRow(.appleNotes, choice: \.appleNotes)
         }
         if let error = error ?? connectFlight.saveError { Text(error).foregroundStyle(.red) }
+        Text(verbatim: engineStatus).foregroundStyle(.secondary)
         Divider()
         Text("Local Index").font(.headline).accessibilityAddTraits(.isHeader)
         Text("Hearth uses this index for local file search. Disconnecting stops future reads and keeps the index.")

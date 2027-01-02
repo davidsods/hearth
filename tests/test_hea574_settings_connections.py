@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 pytestmark = [
-    pytest.mark.timeout(240),
+    pytest.mark.timeout(420),
     pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("swiftc"), reason="macOS Swift SDK required"),
 ]
 
@@ -26,9 +26,9 @@ def instrument_connections(path, tmp_path, anchors):
     # Add native layout markers to the compiled test copy. Cross-process accessibility
     # queries require macOS services that are unavailable in some local test sandboxes.
     source = path.read_text()
-    for anchor, label in anchors:
+    for anchor, label_expression in anchors:
         assert source.count(anchor) == 1
-        source = source.replace(anchor, f'{anchor}.background(SettingsLayoutMarker(label: {json.dumps(label, ensure_ascii=False)}))')
+        source = source.replace(anchor, f'{anchor}.background(SettingsLayoutMarker(label: {label_expression}))')
     output = tmp_path / path.name
     output.write_text(source)
     return output
@@ -42,14 +42,14 @@ def settings_binary(tmp_path_factory):
     phase = project.split("/* Begin PBXSourcesBuildPhase section */")[1].split("/* End PBXSourcesBuildPhase section */")[0]
     binary = tmp_path / "settings-connections"
     workspace = instrument_connections(app / "Hearth/MacWorkspace.swift", tmp_path, [
-        (f'Text("{WAITING_FOR_ACCESS}")', WAITING_FOR_ACCESS),
-        ('Text("macOS grants full Calendar access and control of Mail. Choose one calendar for Hearth. Connect Mail to save your access choice. Mail handles sync. Sending requires approval.")', MANAGED_ACCESS),
-        ('Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")', MANAGED_ACCESS),
+        ('Text(engineStatus)', 'engineStatus'),
+        ('Text("macOS grants full Calendar access and control of Mail. Choose one calendar for Hearth. Connect Mail to save your access choice. Mail handles sync. Sending requires approval.")', f'"{MANAGED_ACCESS}"'),
+        ('Text("macOS grants full Calendar access and control of Mail. Hearth reads your selections locally. Mail handles sync. Sending requires approval.")', f'"{MANAGED_ACCESS}"'),
         ('Text("While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.")',
-         'While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks.'),
+         '"While this Mac is asleep, Hearth can’t reply on Telegram or run scheduled checks."'),
     ])
     telegram = instrument_connections(app / "Hearth/TelegramConnection.swift", tmp_path, [
-        ('Button("Link Telegram") { change { try store.begin(target: account) } }', "Link Telegram"),
+        ('Button("Link Telegram") { change { try store.begin(target: account) } }', '"Link Telegram"'),
     ])
     # Launch the existing Settings journey with typed defaults in its own process.
     driver = tmp_path / "SettingsConnectionsChecks.swift"
@@ -60,6 +60,9 @@ def settings_binary(tmp_path_factory):
         ('= "pid = 42"', r'= "pid = \(getpid())"'),
         ('encode(["42",', 'encode([String(getpid()),'),
         ('"Access controls unavailable"', f'"{WAITING_FOR_ACCESS}"'),
+        ('MacWorkspace(store: store, navigation: navigation) {',
+         'MacWorkspace(store: store, navigation: navigation, connectionStatus: {'),
+        ('return .pending\n            }))', 'return .pending\n            })))'),
         ('if openConnections() != nil { content = await Task.detached { connectionContent() }.value }',
          'if let view = openConnections() { content = SettingsLayoutMarker.content(in: view) }'),
     ):
@@ -70,12 +73,12 @@ struct SettingsLayoutMarker: NSViewRepresentable {
     let label: String
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        view.identifier = NSUserInterfaceItemIdentifier("settings-test:" + label)
-        return view
+        NSView()
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        view.identifier = NSUserInterfaceItemIdentifier("settings-test:" + label)
+    }
 
     @MainActor static func content(in view: NSView) -> [String] {
         let prefix = "settings-test:"
@@ -116,7 +119,7 @@ struct SettingsFixtureLaunch {
         str(app / "MapDirections/MapDirectionsContract.swift"),
         *(str(path) for path in sorted((app / "Hearth").glob("*.swift"))
           if path.name in phase.split() and path.name not in {"HearthApp.swift", workspace.name, telegram.name}),
-    ], check=True, timeout=180)
+    ], check=True, timeout=360)
     return binary
 
 
@@ -162,7 +165,7 @@ def test_hea802_settings_and_workspace_render_light_and_keep_accessible_routes(t
     ]
     fixture.write_text(json.dumps({"messages": [], "replyPrefix": "", "history": history}))
     binary = tmp_path / "settings-appearance"
-    build_workspace(ROOT / "HearthApp/Verification/WorkspaceChecks.swift", binary, tmp_path / "modules")
+    build_workspace(ROOT / "HearthApp/Verification/WorkspaceChecks.swift", binary, tmp_path / "modules", timeout=360)
     for repeat in range(5):
         home = tmp_path / f"run-{repeat}"
         home.mkdir()

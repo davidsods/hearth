@@ -5,16 +5,16 @@ import SwiftUI
 @MainActor @Observable
 final class SettingsNavigation {
     private(set) var request: UUID?
-    private(set) var advancedRequested = false
+    private(set) var advancedRequest: UUID?
 
     func openAdvanced() {
-        advancedRequested = true
+        advancedRequest = UUID()
         HearthAppNavigation.openHearthSettings()
     }
 
-    func consumeAdvanced() -> Bool {
-        guard advancedRequested else { return false }
-        advancedRequested = false
+    func consumeAdvanced(_ id: UUID?) -> Bool {
+        guard let id, id == advancedRequest else { return false }
+        advancedRequest = nil
         return true
     }
 
@@ -99,13 +99,13 @@ struct SettingsContent: View {
         .tint(WorkspacePalette.cobalt)
         .preferredColorScheme(.light)
         .buttonStyle(.bordered)
-        .onChange(of: navigation?.advancedRequested, initial: true) {
-            guard navigation?.consumeAdvanced() == true else { return }
+        .onChange(of: passwordStoreEnabled) { _, _ in showPasswords = false }
+        .onChange(of: navigation?.advancedRequest, initial: true) { _, request in
+            guard navigation?.consumeAdvanced(request) == true else { return }
             showPasswords = false
             showDeleteConfirmation = false
             page = .advanced
         }
-        .onChange(of: passwordStoreEnabled) { _, _ in showPasswords = false }
         .onDisappear {
             page = .menu
             showPasswords = false

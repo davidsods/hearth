@@ -149,6 +149,22 @@ def _run_default_rows_connections_case(tmp_path, connections_binary, dataset: Pa
 
 
 @pytest.mark.timeout(240)
+def test_hea824_connections_recovery_opens_advanced_and_bounds_marker_wait(tmp_path, connections_binary):
+    dataset = ROOT / "evals/features/hea824-connections-engine-wait.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": metadata["mock_reply"],
+        "engineWait": metadata["engineWait"],
+    }), text=True, check=True, timeout=35, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+        "XCTestConfigurationFilePath": str(tmp_path / "synthetic.xctestconfiguration"),
+    })
+
+
+@pytest.mark.timeout(240)
 def test_hea840_calendar_selection(tmp_path, connections_binary):
     dataset = ROOT / "evals/features/hea840-connections-calendar-selection.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
