@@ -1,0 +1,23 @@
+name: hea711-default-on-proactive-batch
+cases:
+  - name: hea711-default-quiet-hours-hold-and-release-one-digest
+    inputs: {prompt: "Don't message me between 10 PM and 8 AM"}
+    metadata:
+      source: HEA-711
+      # Leave the flag unset so the replay exercises the registry default.
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "Unexpected model fallback for the quiet-hours command."
+      quiet_hours:
+        structured:
+          - {operation: set, start: "22:00", end: "08:00", days: []}
+        steps:
+          - {at: "2026-12-21T23:00", send: "Synthetic library notice", sent: []}
+          - {at: "2026-12-22T06:00", send: "Synthetic package update", sent: []}
+          - {at: "2026-12-22T08:01", sent: ["While quiet hours were on:\n\nSynthetic library notice\n\nSynthetic package update"]}
+          - {at: "2026-12-22T08:02", sent: []}
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Quiet hours set", "10:00 PM to 8:00 AM"]
