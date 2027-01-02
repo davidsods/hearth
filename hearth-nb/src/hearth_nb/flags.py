@@ -531,6 +531,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         default_on_approval="HEA-203",
     ),
     FlagSpec("HEARTH_NB_WHY_ENABLED", FlagKind.WHY, False, "HEA-177"),
+    FlagSpec("HEARTH_NB_HIDE_RAW_TOOL_CALLS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-665"),
     FlagSpec(
         "HEARTH_WEB_RESEARCH_ENABLED",
         FlagKind.OPT_OUT_NEGATION,

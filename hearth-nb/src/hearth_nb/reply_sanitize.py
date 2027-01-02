@@ -6,6 +6,18 @@ import json
 import re
 
 _TOOL_XML = re.compile(r"<tool_call>.*?</tool_call>", re.IGNORECASE | re.DOTALL)
+# The model can break up even the tag name. An unclosed call owns the
+# remaining text because there is no reliable end to its arguments.
+_RAW_INVOCATIONS = tuple(
+    re.compile(
+        rf"(?P<fence>^[ \t]*```[\w+-]*[ \t]*\n[ \t]*)?"
+        rf"<\s*{tag}(?=[\s/>]|\Z)"
+        rf"(?:[^<>]*?/\s*>|.*?(?:<\s*/\s*{tag}\s*>|\Z))"
+        r"(?(fence)(?:[ \t]*\n[ \t]*```[ \t]*(?=\n|\Z))?)",
+        re.IGNORECASE | re.DOTALL | re.MULTILINE,
+    )
+    for tag in (r"\s*".join(name) for name in ("function_calls", "invoke"))
+)
 _TOOL_OPEN = re.compile(r"<\|[^|]+\|>", re.DOTALL)
 _TOOL_JSON_NAME = re.compile(
     r'\{\s*"(?:name|function)"\s*:\s*"[^"]+"\s*,\s*"(?:arguments|parameters)"\s*:',
@@ -90,6 +102,14 @@ def reply_contains_raw_tool_call(text: str) -> bool:
     except json.JSONDecodeError:
         pass
     return False
+
+
+def strip_raw_invocations(text: str) -> str:
+    """Drop textual call payloads, including a surrounding example fence."""
+    cleaned = text
+    for markup in _RAW_INVOCATIONS:
+        cleaned = markup.sub("", cleaned)
+    return cleaned.strip() if cleaned != text else text
 
 
 def strip_harmony_channel_artifacts(text: str) -> str:

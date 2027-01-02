@@ -6,18 +6,21 @@ import re
 from typing import TYPE_CHECKING, Any, Sequence
 
 from hearth_nb.action_verify import (
+    MSG_REMINDER,
     ToolResultRecord,
     honest_executor_reply,
     verify_claimed_actions,
 )
 from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_enabled
 from hearth_nb.approval_prompt import merge_model_reply_with_approval_prompt
+from hearth_nb.approval_provenance import is_genuine_approval_record
+from hearth_nb.flags import flag_env_value
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_prompt_guard import (
     block_system_prompt_leak_reply,
     reply_looks_like_system_prompt_leak,
 )
-from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.reply_sanitize import sanitize_assistant_reply, strip_raw_invocations
 from hearth_nb.secret_redaction import redact_reply
 from hearth_nb.shortcut_reply import (
     finalize_shortcut_turn_reply_if_enabled,
@@ -61,7 +64,6 @@ def _approval_reply_when_leak_blocked(
 
     if not reply_looks_like_system_prompt_leak(reply):
         return None
-    from hearth_nb.approval_provenance import is_genuine_approval_record
 
     pending = [
         rec for rec in _send_tool_records(tool_results) if is_genuine_approval_record(rec)
@@ -126,6 +128,37 @@ def _finalize_baseline_dead_url_honest(
     return _PLAIN_FETCH_FAILURE
 
 
+def _finalize_raw_invocations(
+    user_text: str, reply: str, tool_results: Sequence[ToolResultRecord]
+) -> str:
+    text = strip_raw_invocations(reply)
+    if text == reply or any(is_genuine_approval_record(rec) for rec in tool_results):
+        return text
+
+    from hearth_nb.reminders.routing import (
+        reminder_tool_allowlist,
+        user_message_asks_about_reminders,
+        user_message_requests_reminder_action,
+    )
+
+    if (
+        user_message_requests_reminder_action(user_text)
+        and not user_message_asks_about_reminders(user_text)
+        and "add_reminder" in reminder_tool_allowlist(user_text)
+    ):
+        for rec in reversed(tool_results):
+            if rec.name == "add_reminder" and rec.status == "ok":
+                return text or strip_raw_invocations(rec.content)
+        return MSG_REMINDER
+
+    from hearth_nb.documents.prompt import user_message_requests_non_document_action
+
+    if not any(rec.status == "ok" for rec in tool_results):
+        if not text or user_message_requests_non_document_action(user_text):
+            return "I didn't complete the requested action."
+    return text or "I couldn't summarize the result."
+
+
 def finalize_turn_reply(
     user_text: str,
     reply: str,
@@ -136,6 +169,8 @@ def finalize_turn_reply(
     pattern_saved: tuple[str, str] | None = None,
     system_prompt: str | None = None,
 ) -> str:
+    if flag_env_value("HEARTH_NB_HIDE_RAW_TOOL_CALLS_ENABLED"):
+        reply = _finalize_raw_invocations(user_text, reply or "", tool_results)
     text = finalize_stub_capability_turn_reply(
         user_text, reply or "", tool_results=tool_results
     )

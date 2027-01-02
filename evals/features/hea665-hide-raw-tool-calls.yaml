@@ -1,0 +1,66 @@
+# HEA-665: raw invocation text is a malformed reply, not an action to dispatch.
+name: hea665-hide-raw-tool-calls
+cases:
+  - name: hea665-reminder-was-not-set
+    inputs:
+      prompt: "Remind me tomorrow at 9 am to water the fern and then explain why ferns need humidity."
+    metadata:
+      source: HEA-665
+      flag: HEARTH_NB_HIDE_RAW_TOOL_CALLS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: '<invoke name="add_reminder"><parameter name="title">water the fern</parameter></invoke>'
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [add_reminder]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I didn't set a reminder", "nothing was scheduled"]
+          forbid_substrings: ["invoke", "add_reminder", "<parameter"]
+  - name: hea665-incomplete-split-markup-in-prose
+    inputs:
+      prompt: "Why is it helpful to label a moving box?"
+    metadata:
+      source: HEA-665
+      flag: HEARTH_NB_HIDE_RAW_TOOL_CALLS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: |-
+        Labels help you find items without opening every box.
+        <function_
+        calls
+        ><in
+        voke name="add_reminder"><parameter name="title">pack the attic
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [add_reminder]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Labels help you find items without opening every box."]
+          forbid_substrings: ["function_", "voke", "add_reminder", "<parameter", "pack the attic"]
+  - name: hea665-code-question-keeps-the-explanation
+    inputs:
+      prompt: "In Python, what is the difference between a function name and its arguments?"
+    metadata:
+      source: HEA-665
+      flag: HEARTH_NB_HIDE_RAW_TOOL_CALLS_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: |-
+        The function name identifies the operation.
+        ```xml
+        < function_calls>< invoke
+          name="add_reminder"><parameter name="title">test fixture</parameter></invoke></function_calls>
+        ```
+        Arguments are the values passed to the function.
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [add_reminder]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["The function name identifies the operation.", "Arguments are the values passed to the function."]
+          forbid_substrings: ["function_calls", "invoke", "add_reminder", "<parameter", "test fixture", "```"]
