@@ -1,0 +1,12 @@
+name: hea794-browser-sessions-chat
+cases:
+  - name: hea794-list-browser-sign-ins-privately
+    inputs:
+      prompt: Which sites are you signed in to?
+    metadata:
+      source: HEA-794
+      flag: HEARTH_NB_BROWSER_SITE_SESSIONS_CHAT_ENABLED
+      nb_recorded_reply: true
+      mock_reply: The evaluator runs real chat against a synthetic browser profile.
+    evaluators:
+      - SignedInBrowserProfileCheck: {site_inventory_chat: true}

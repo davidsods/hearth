@@ -5,6 +5,7 @@ import logging
 import os
 import sqlite3
 import stat
+import subprocess
 import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -17,6 +18,7 @@ from nanobot.utils import token_encoding
 
 from hearth_nb import app, egress_logger, tracing
 from hearth_nb.browser import backend, profile
+from hearth_nb.scheduled_tasks.guard import scheduled_run
 from hearth_nb.settings import get_settings, reload_settings
 from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.turn_policy import TurnRoute
@@ -210,11 +212,7 @@ def probe_site_inventory() -> dict[str, bool]:
     handler = logging.StreamHandler(logs)
     idle = patch.object(profile, "_process_snapshot", return_value=f"{os.getpid()} eval\n".encode())
     with TemporaryDirectory(prefix="hea427-eval-") as folder, isolated_environment(Path(folder).resolve()), idle:
-        expiry = 2**63 - 1
-        first, second, encrypted = SITE_SENTINELS
-        with profile.lock_signed_in_profile() as path:
-            write_cookie_store(path, [(".Shop.Example", first, encrypted.encode(), expiry),
-                                      ("mail.example", second, encrypted.encode(), expiry)])
+        _seed_site_inventory()
         previous_level = logger.level
         logger.setLevel(logging.DEBUG)
         logger.addHandler(handler)
@@ -235,3 +233,91 @@ def probe_site_inventory() -> dict[str, bool]:
         finally:
             logger.removeHandler(handler)
             logger.setLevel(previous_level)
+
+
+def _seed_site_inventory() -> None:
+    expiry = 2**63 - 1
+    first, second, encrypted = SITE_SENTINELS
+    with profile.lock_signed_in_profile() as path:
+        write_cookie_store(path, [(".Shop.Example", first, encrypted.encode(), expiry),
+                                  ("mail.example", second, encrypted.encode(), expiry)])
+
+
+_SITE_CHAT_FLAG = "HEARTH_NB_BROWSER_SITE_SESSIONS_CHAT_ENABLED"
+
+
+async def probe_site_inventory_chat(prompt: str) -> dict[str, bool]:
+    """Query a real synthetic cookie store through chat as the owner and as denied callers."""
+    logger = logging.getLogger()
+    logs = io.StringIO()
+    handler = logging.StreamHandler(logs)
+    model_messages = []
+
+    async def respond(self, messages, *args, **kwargs):
+        model_messages.extend(messages)
+        return LLMResponse("Fixture model reply.")
+
+    run = subprocess.run
+
+    def idle_process_table(args, *positional, **kwargs):
+        if args[0] == "/bin/ps":
+            return subprocess.CompletedProcess(args, 0, stdout=f"{os.getpid()} eval\n".encode())
+        return run(args, *positional, **kwargs)
+
+    async def chat(chat_id="101", user_id="101", *, first_hand=True):
+        return await app.chat(prompt, trace_channel="telegram", chat_id=chat_id, user_id=user_id,
+                              prefetch_eligible=first_hand)
+
+    with TemporaryDirectory(prefix="hea794-eval-") as folder:
+        root = Path(folder).resolve()
+        with (
+            isolated_environment(root),
+            patch.dict(os.environ, {"HEARTH_TELEGRAM_ALLOWED_CHAT_IDS": "101,-102,103",
+                                    "HEARTH_NB_URL_PREFETCH_ENABLED": "1"}),
+            patch("subprocess.run", side_effect=idle_process_table),
+            patch("tiktoken.get_encoding", side_effect=ValueError("Tokenizer download disabled in fixture")),
+            patch.object(app.HearthOllamaProvider, "chat", respond),
+            patch.object(app.HearthOllamaProvider, "chat_stream", respond),
+        ):
+            reload_settings()
+            _seed_site_inventory()
+            previous_level = logger.level
+            logger.setLevel(logging.DEBUG)
+            logger.addHandler(handler)
+            try:
+                refused = await chat()
+                with patch.dict(os.environ, {_SITE_CHAT_FLAG: "1"}):
+                    denials = [
+                        await chat("-102", "101"),
+                        await chat("103", "103"),
+                        await chat(first_hand=False),
+                    ]
+                    with scheduled_run():
+                        scheduled = await chat()
+                    with profile.lock_signed_in_profile():
+                        busy = await chat()
+                    model_messages_before_owner = len(model_messages)
+                    owner_reply = await chat()
+                egress = root / "egress.jsonl"
+                traces = list(root.glob("traces.db*"))
+                return {
+                    "exact_site_lines": owner_reply == "mail.example\nshop.example",
+                    "owner_bypassed_model": len(model_messages) == model_messages_before_owner,
+                    "off_by_default": refused == "Browser sign-in lists are turned off.",
+                    "private_first_hand_owner_only": all(
+                        reply == "Ask from a typed message in your private chat to see browser sign-ins."
+                        for reply in denials
+                    ),
+                    "scheduled_refused": scheduled == "Browser sign-ins are unavailable in scheduled turns.",
+                    "busy_refused": busy == "Close the Hearth browser and ask again to see its sign-ins.",
+                    "cookie_values_private": all(
+                        secret not in repr((refused, denials, scheduled, busy, owner_reply, model_messages))
+                        and secret not in (logs.getvalue() + (egress.read_text() if egress.exists() else ""))
+                        and all(secret.encode() not in trace.read_bytes() for trace in traces)
+                        for secret in SITE_SENTINELS
+                    ),
+                    "chat_trace_written": bool(traces),
+                }
+            finally:
+                logger.removeHandler(handler)
+                logger.setLevel(previous_level)

@@ -33,6 +33,7 @@ from hearth_nb.turn.completion import (
     teardown_turn,
 )
 from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.handlers.browser_site_sessions import list_site_sessions_reply, requests_site_sessions
 from hearth_nb.turn.registry import registered_handlers
 from hearth_nb.turn.trace_scope import bind_trace_hooks, prefetch_urls_for_turn, trace_chat_turn
 from hearth_nb.turn_trace import start_turn, update_turn
@@ -335,6 +336,11 @@ async def run_chat_handler_pipeline(
         try:
             if "browser_resume_url" in ctx.handler_notes:
                 return await run_handler_pipeline(ctx)
+            if requests_site_sessions(ctx):
+                start_turn()
+                # Site names are only for this reply. Keep them out of history and the trace.
+                with trace_chat_turn(ctx):
+                    return await list_site_sessions_reply(ctx)
             if is_mac_app_inspection(ctx.user_text):
                 return "You can inspect the active Mac app from local Mac chat."
             bootstrap_allowed = bootstrap.eligible(ctx, scan=True)
