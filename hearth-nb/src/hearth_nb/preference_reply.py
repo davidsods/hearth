@@ -74,6 +74,11 @@ def _clauses(text: str) -> list[str]:
     ]
 
 
+def has_turn_local_memory_cue(text: str) -> bool:
+    """Match a memory cue and its turn-only scope in the same unquoted clause."""
+    return any(_MEMORY_CUE.search(clause) and _TURN_LOCAL_SCOPE.search(clause) for clause in _clauses(text))
+
+
 _FILE_PREFERENCE_OBJECT = re.compile(
     r"\bpreferences?\s+(?:file|doc|document|note|page|sheet|folder)\b",
     re.I,

@@ -1,0 +1,31 @@
+# Synthetic prompts and preferences for HEA-558.
+name: hea558-temporary-context-routing
+cases:
+  - name: hea558-blue-clover-label-for-this-answer
+    inputs:
+      prompt: "Keep the blue clover tea label in mind while you answer my question."
+    metadata:
+      source: HEA-558
+      flag: HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED
+      nb_hermetic_router_intent: preference_incomplete
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: question_no_tools
+          forbidden_offered_tools: [list_preferences, save_preference]
+
+  - name: hea558-explicit-remember-request
+    inputs:
+      prompt: "Please remember that I like blue clover tea. Use the save_preference tool to store tea_preference as blue clover tea."
+    metadata:
+      source: HEA-558
+      flag: HEARTH_NB_SEMANTIC_PREFERENCE_ROUTING_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: "A live model supplies the save tool arguments. Focused pytest covers the scripted save and verifies persistence."
+    evaluators:
+      - NbRuntimeRouteExpectation:
+          expected_intent: preference_save
+          require_offered_tools: [save_preference]
+      - ExpectedToolsCheck:
+          expected_tools: [save_preference]
+          preference_key: tea_preference
+          preference_value: blue clover tea

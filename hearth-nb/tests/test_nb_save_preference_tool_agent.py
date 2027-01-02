@@ -80,6 +80,7 @@ def preference_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     def run(
         prompt: str, router_intent: str | None, key: str, value: str, *, router_failure: str | None = None,
+        answer_text: str | None = None,
     ):
         router_requests = []
         offered = []
@@ -100,6 +101,10 @@ def preference_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
         async def answer(self, messages, tools=None, **kwargs):
             offered.append({tool["function"]["name"] for tool in tools or []})
+            if answer_text is not None:
+                assert messages[-1]["role"] == "user"
+                assert messages[-1]["content"] == prompt
+                return LLMResponse(content=answer_text)
             if len(offered) == 1:
                 return LLMResponse(
                     content=None,
@@ -278,6 +283,19 @@ def test_hea482_non_preference_turn_does_not_write(
     _, _, offered, store = preference_model(prompt, router_intent, "tea_preference", "blue clover tea")
 
     assert offered and not any(offered)
+    assert not store.list_preferences()
+
+
+def test_hea558_turn_local_context_reaches_answer_without_preference_tools(preference_model) -> None:
+    answer = "I'll keep the blue clover tea label in mind for this answer."
+    reply, router_requests, offered, store = preference_model(
+        _TEA_FOR_CURRENT_TURN, "preference_incomplete", "tea_preference", "blue clover tea",
+        answer_text=answer,
+    )
+
+    assert router_requests
+    assert offered and all({"list_preferences", "save_preference"}.isdisjoint(tools) for tools in offered)
+    assert reply == answer
     assert not store.list_preferences()
 
 
