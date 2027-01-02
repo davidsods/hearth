@@ -1,0 +1,17 @@
+name: hea751-disconnect-keep-memory
+cases:
+  - name: hea751-forget-only-confirmed-calendar-memory
+    inputs: {prompt: "Hello"}
+    metadata:
+      source: HEA-751
+      flag: HEARTH_NB_CALENDAR_MEMORY_PROVENANCE_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Hello! How can I help?"
+      mac_first_calendar:
+        safe_title: "I practice pottery every Tuesday."
+        private_titles: ["Recovery code is green turtle", "Chemotherapy appointment"]
+        forget: true
+    evaluators:
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Hello! How can I help?"}

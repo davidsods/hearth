@@ -146,15 +146,18 @@ def _confirm(ctx, state: Review | None, scope: tuple, store, command: re.Match |
         items = state.items[:number - 1] + [(category, wording, source)] + state.items[number:]
         review = replace(state, items=items, message_id=ctx.response_message_id)
         return _stage(ctx, scope, review, text=_summary(review))
-    chosen = [text for index, (_, text, _) in enumerate(state.items, 1) if index != number]
-    if not all(_safe_item(text, ctx.system_prompt) for text in chosen):
+    chosen = [(text, source) for index, (_, text, source) in enumerate(state.items, 1) if index != number]
+    if not all(_safe_item(text, ctx.system_prompt) for text, _ in chosen):
         return "I couldn’t verify that those items are safe to save."
     return _save_selected(scope, store, ctx.chat_id, chosen)
 
 
-def _save_selected(scope: tuple, store, chat: str, chosen: list[str]) -> str:
-    saved = sum(save_note(store, body=text, source_message_id=None, source_chat_id=chat)[0] is not None
-                for text in chosen)
+def _save_selected(scope: tuple, store, chat: str, chosen: list[tuple[str, str]]) -> str:
+    saved = sum(
+        save_note(store, body=text, source_message_id=None, source_chat_id=chat,
+                  from_calendar=source == "Calendar")[0] is not None
+        for text, source in chosen
+    )
     if saved != len(chosen):
         return f"Saved {saved} of {len(chosen)} selected items. You can retry the same reply."
     del _pending[scope]
@@ -327,7 +330,7 @@ def confirm_calendar_memory(settings, chat: str, proposal_id, selected) -> str:
     if (not isinstance(selected, list)
             or any(type(number) is not int or not 1 <= number <= len(state.items) for number in selected)):
         return "Choose item numbers from the current memory summary."
-    chosen = [text for number, (_, text, _) in enumerate(state.items, 1) if number in selected]
+    chosen = [(text, source) for number, (_, text, source) in enumerate(state.items, 1) if number in selected]
     return _save_selected(scope, store, chat, chosen)
 
 

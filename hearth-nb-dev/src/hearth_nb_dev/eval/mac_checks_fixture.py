@@ -750,6 +750,9 @@ async def replay_first_calendar(settings, work_dir, script):
     from hearth_nb.settings import reload_settings
 
     safe, private = script["safe_title"], script["private_titles"]
+    forget = script.get("forget")
+    chat_titles = script.get("chat_titles", ())
+    provenance_flag = "HEARTH_NB_CALENDAR_MEMORY_PROVENANCE_ENABLED"
     begins = datetime.now(ZONE) - timedelta(days=1)
     reads = []
 
@@ -769,11 +772,18 @@ async def replay_first_calendar(settings, work_dir, script):
         body = json.loads(request.content)
         assert request.url.path == "/api/chat" and body["model"] == "qwen4:35b-a3b"
         records = json.loads(body["messages"][-1]["content"])
-        assert records == {"1": ["Calendar", safe]}, "Unexpected evidence sent to local extraction"
+        if chat_titles and observed:
+            assert {evidence.splitlines()[0] for source, evidence in records.values()
+                    if source == "Calendar"} == set(chat_titles)
+        else:
+            assert records == {"1": ["Calendar", safe]}, "Unexpected evidence sent to local extraction"
         observed.append(True)
         if os.environ.get("HEARTH_EVAL_HERMETIC_ONLY"):
-            fact = dict(category="Daily rhythm", text=safe, record=1, quote=safe)
-            return httpx.Response(200, json={"message": {"content": json.dumps({"facts": [fact]})}})
+            facts = []
+            for index, (_, evidence) in records.items():
+                title = evidence.splitlines()[0]
+                facts.append(dict(category="Daily rhythm", text=title, record=int(index), quote=title))
+            return httpx.Response(200, json={"message": {"content": json.dumps({"facts": facts})}})
         return await transport(client, request)
 
     with TemporaryDirectory(dir=work_dir) as directory:
@@ -782,6 +792,9 @@ async def replay_first_calendar(settings, work_dir, script):
         scopes = data_dir / "connection-scopes.json"
         env = {"HEARTH_DATA_DIR": directory, "HEARTH_HEARTH_DB": "",
                "HEARTH_NB_CONNECTION_SCOPES": "1", bootstrap.FLAG: "0"}
+
+        if forget:
+            env[provenance_flag] = "1"
 
         def notes():
             return [note.body for note in list_active_notes(hearth_db_store(data_dir))]
@@ -816,6 +829,78 @@ async def replay_first_calendar(settings, work_dir, script):
                 scopes.write_text(json.dumps({"calendar": {"id": "reconnected"}}))
                 assert (await mac_checks.handle(settings, start))["reply"] == ""
                 assert reads == ["denied", "granted"] and len(observed) == 1
+                if forget:
+                    await _replay_calendar_forget(settings, chat_titles, begins, provenance_flag, notes()[0])
         finally:
             calendar_read.set_calendar_backend_for_tests(None)
             reload_settings()
+
+
+async def _replay_calendar_forget(settings, titles, begins, flag, native_note):
+    from hearth_nb import calendar_read
+    from hearth_nb.app import chat
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.notebook import store as notebook
+    from hearth_nb.permission_check.probe import FakePermissionProbeBackend, set_permission_probe_backend_for_tests
+    from hearth_nb.settings import reload_settings
+
+    settings = replace(settings, intent_router_mode="deterministic")
+    store = hearth_db_store(settings.data_dir)
+    if titles:
+        calendar_read.set_calendar_backend_for_tests(calendar_read.FakeCalendarBackend([
+            calendar_read.CalendarEvent(title, begins, begins + timedelta(minutes=30)) for title in titles
+        ]))
+        set_permission_probe_backend_for_tests(FakePermissionProbeBackend({"calendars": "granted"}))
+
+    async def say(text):
+        return await chat(text, settings=settings, chat_id=CHAT, user_id=CHAT)
+
+    env = {f"HEARTH_NB_{name}": "0" for name in
+           ("MAIL_READ_ENABLED", "CONTACTS_ENABLED", "APPLE_NOTES_ENABLED", "FILE_READ",
+            "NOTES_ENABLED", "MEMORY_LEARN_ENABLED", "DAY_ONE_IDEAS_ENABLED")}
+    env["HEARTH_NB_CALENDAR_READ_ENABLED"] = "1" if titles else "0"
+    try:
+        with patch.dict(os.environ, env):
+            reload_settings()
+            calendar_notes = {native_note}
+            retained_notes = {"I keep a sketchbook by the window."}
+            for body in retained_notes:
+                _, status = notebook.save_note(store, body=body, source_message_id=None, source_chat_id=CHAT)
+                assert status == "created"
+            if titles:
+                summary = await say("Look through my stuff and tell me what you know about me")
+                proposed = [line.split(". ", 1)[1].removesuffix(" (from Calendar)")
+                            for line in summary.splitlines() if line.endswith(" (from Calendar)")]
+                assert len(proposed) == 2, summary
+                # A manually saved duplicate can arrive between the proposal and confirmation.
+                duplicate, chat_note = proposed
+                _, status = notebook.save_note(store, body=duplicate, source_message_id=None, source_chat_id=CHAT)
+                assert status == "created"
+                retained_notes.add(duplicate)
+                calendar_notes.add(chat_note)
+                assert "Saved 2 memory items" in await say("Save all")
+            store.set_preference("tea", "mint")
+            person, _ = notebook.upsert_person(store, name="Synthetic Robin")
+            assert person is not None
+            before = await say("What do you remember about me?")
+            assert all(body in before for body in calendar_notes | retained_notes), before
+            for body in calendar_notes:
+                assert body in {hit.body for hit in notebook.search_notes(store, body)}
+
+            with patch.dict(os.environ):
+                del os.environ[flag]
+                assert notebook.forget_calendar_notes(store) == 0
+            assert {note.body for note in notebook.list_active_notes(store)} == calendar_notes | retained_notes
+            assert notebook.forget_calendar_notes(store) == len(calendar_notes)
+            assert notebook.forget_calendar_notes(store) == 0
+            assert {note.body for note in notebook.list_active_notes(store)} == retained_notes
+            for body in calendar_notes:
+                assert body not in {hit.body for hit in notebook.search_notes(store, body)}
+            after = await say("What do you remember about me?")
+            assert all(body in after for body in retained_notes)
+            assert all(body not in after for body in calendar_notes)
+            assert store.get_preference("tea").value == "mint"
+            assert notebook.get_person_by_name(store, "Synthetic Robin") == person
+    finally:
+        set_permission_probe_backend_for_tests(None)
+        reload_settings()
