@@ -1,0 +1,13 @@
+name: hea745-egress-log-browser-telegram
+cases:
+  - name: hea745-log-allowed-browser-navigation-requests
+    inputs:
+      prompt: Confirm that the browser request log check is ready.
+    metadata:
+      source: HEA-745
+      flag: HEARTH_NB_OUTBOUND_REQUEST_LOG_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: Ready.
+    evaluators:
+      - BrowserOutboundRequestLogCheck
