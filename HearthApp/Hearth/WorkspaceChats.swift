@@ -39,6 +39,7 @@ final class WorkspaceChats {
         fileprivate var modelLoading = false
         var modelLoadingStatus: String? { modelLoading ? "Getting Hearth's AI ready…" : nil }
         fileprivate var activeReply: (task: Task<FirstLocalChatMessage, Error>, draft: String)?
+        fileprivate var submittedCheck = false
         fileprivate var allowsStop = false
         var pendingText: Task<FirstLocalChatMessage, Error>? { allowsStop ? activeReply?.task : nil }
         var error: String?
@@ -283,10 +284,14 @@ final class WorkspaceChats {
         }
     }
 
-    // Only the local, tool-free reply shows Stop. Quit also cancels work without a Stop button.
+    // Once a check was submitted, finish showing its outcome even if Stop wins the UI race.
     func stopText(in id: URL, task: Task<FirstLocalChatMessage, Error>) {
         guard let index = chats.firstIndex(where: { $0.id == id }),
               chats[index].pendingText == task else { return }
+        if chats[index].submittedCheck {
+            chats[index].allowsStop = false
+            return
+        }
         let hasVisibleReply = chats[index].streamedReply?.text.isEmpty == false
         cancelReply(at: index)
         chats[index].stopped = !hasVisibleReply
@@ -363,7 +368,7 @@ final class WorkspaceChats {
     @discardableResult
     func send(in id: URL) async -> Bool {
         guard !quitting, let index = chats.firstIndex(where: { $0.id == id }), chats[index].canSend else { return false }
-        // The watcher can change the flag while the helper runs. Its fallback must stay non-stoppable.
+        // Use the same routing decision for the whole turn even if the watcher updates the flag.
         let attachment = chats[index].attachment
         let checksEnabledAtSend = attachment == nil && checksEnabled
         let draft = chats[index].draft
@@ -377,6 +382,7 @@ final class WorkspaceChats {
         chats[index].error = nil
         chats[index].attachmentIssue = nil
         chats[index].sendIssue = nil
+        chats[index].allowsStop = attachment == nil && stopReplyEnabled
         if showPendingMessage { chats[index].draft = "" }
         let task = Task {
             try Task.checkCancellation()
@@ -392,7 +398,6 @@ final class WorkspaceChats {
             }
             let model = Self.configuredModel()
             let stream = attachment == nil && !checksEnabledAtSend ? syntheticReply : nil
-            chats[index].allowsStop = attachment == nil && !checksEnabledAtSend && stopReplyEnabled
             if reply == nil, stream == nil {
                 let loaded = await OllamaService.isModelLoaded(model, request: localRequest)
                 try Task.checkCancellation()
@@ -400,16 +405,29 @@ final class WorkspaceChats {
             }
             async let _: Void = watchModelLoading(model, at: index)
             let turn = UUID().uuidString
-            var checkInput = ["chat": key(id), "action": "say", "text": content, "turn_id": turn]
+            var checkInput = ["chat": key(id), "action": "say", "phase": "classify", "text": content, "turn_id": turn]
             if checksEnabledAtSend,
                let previous = try? FirstLocalChatHistory.read(from: id, vault: vault).last,
                previous.role == "assistant" {
                 checkInput["previous_turn_id"] = previous.checkTurn
             }
-            if checksEnabledAtSend, let answer = try? await runtime.run(checkInput), !answer.isEmpty {
+            if checksEnabledAtSend, let response = try? await runtime.run(checkInput), !response.isEmpty {
                 try Task.checkCancellation()
+                if var submission = try? JSONDecoder().decode([String: String].self, from: Data(response.utf8)) {
+                    submission["chat"] = key(id)
+                    submission["action"] = "submit"
+                    chats[index].submittedCheck = true
+                    let answer = try? await runtime.run(submission)
+                    await refreshChecks()
+                    guard let answer, !answer.isEmpty else {
+                        chats[index].error = "The check change is unconfirmed. Review the check’s status before trying again."
+                        throw URLError(.cannotDecodeContentData)
+                    }
+                    return FirstLocalChatMessage(role: "assistant", content: answer, checkTurn: turn)
+                }
                 await refreshChecks()
-                return FirstLocalChatMessage(role: "assistant", content: answer, checkTurn: turn)
+                try Task.checkCancellation()
+                return FirstLocalChatMessage(role: "assistant", content: response, checkTurn: turn)
             } else {
                 try Task.checkCancellation()
                 // A check the helper can't read falls through to ordinary chat, which never claims to schedule anything.
@@ -453,6 +471,7 @@ final class WorkspaceChats {
         // A cancelled task can finish after quit or after the user starts a new turn.
         guard chats[index].activeReply?.task == task else { return false }
         chats[index].allowsStop = false
+        chats[index].submittedCheck = false
         chats[index].modelLoading = false
         do {
             let result = try outcome.get()

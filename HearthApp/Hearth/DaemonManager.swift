@@ -1290,10 +1290,17 @@ final class DaemonManager {
 
     func macCheck(_ payload: [String: String]) async throws -> String {
         // The helper talks to the local model only.
-        let line = try await macHelper("mac-check", network: "(allow network-outbound (remote ip \"localhost:*\"))", input: JSONEncoder().encode(payload))
+        var input = payload
+        if payload["phase"] == "classify" {
+            // Use a separate wire action so older engines cannot execute a classification as "say".
+            input["action"] = "classify"
+        }
+        let action = input["action"] ?? ""
+        let network = action == "submit" ? "" : "(allow network-outbound (remote ip \"localhost:*\"))"
+        let line = try await macHelper("mac-check", network: network, input: JSONEncoder().encode(input))
         let result = try JSONDecoder().decode(MacCheckReply.self, from: line)
         // The shared runtime carries text for chat and the full acknowledgement for card actions.
-        if MacChecks.Action(rawValue: payload["action"] ?? "") != nil {
+        if MacChecks.Action(rawValue: action) != nil {
             return String(decoding: line, as: UTF8.self)
         }
         return result.reply

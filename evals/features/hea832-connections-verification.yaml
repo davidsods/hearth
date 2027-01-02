@@ -1,0 +1,20 @@
+# Native Connections pytest drives defaultRows for HEA-832 alongside the HEA-813 case.
+name: hea832-connections-verification
+cases:
+  - name: hea832-five-source-controls-and-independent-rollback
+    inputs:
+      prompt: "Synthetic workspace for HEA-832 Connections verification."
+    metadata:
+      source: HEA-832
+      nb_hermetic_router_intent: question_no_tools
+      defaultRows:
+        wholeServiceFlag: hearth.macWorkspace.connectFiles.enabled
+        personalSourcesFlag: hearth.macWorkspace.connectContactsAndNotes.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "HEA-832 synthetic workspace is ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "HEA-832 synthetic workspace is ready."

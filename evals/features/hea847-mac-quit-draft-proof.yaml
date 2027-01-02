@@ -1,0 +1,19 @@
+# The recorded reply seeds saved history. The native Quit harness checks restoration.
+name: hea847-mac-quit-draft-proof
+cases:
+  - name: hea847-quit-draft-proof-with-reply-in-flight
+    inputs:
+      prompt: "Design a small rainwater catchment"
+    metadata:
+      source: HEA-847
+      flag: hearth.macWorkspace.enabled
+      unsent: "  Add a first-flush diverter.\nSize the barrel for spring storms.  "
+      in_flight: "  List roof runoff zones.\nNote the downspout heights.  "
+      mock_reply: "Start with one food-grade barrel under the largest downspout."
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Start with one food-grade barrel under the largest downspout."

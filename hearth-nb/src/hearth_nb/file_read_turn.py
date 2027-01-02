@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -41,6 +42,7 @@ from hearth_nb.tools.file_search_sanitize import sanitize_search_term
 NO_FOLDERS = "I can't read files yet: no folders are allowed (set HEARTH_FILE_SEARCH_ROOTS)."
 OUTSIDE = "I can't read that: it's outside the folders you allowed."
 _KEY_PREFIX = "localfile-"
+_COMPARE_ROOTS: ContextVar[list[Path] | None] = ContextVar("file_compare_roots", default=None)
 
 _LEAD = r"^\s*(?:(?:please|can you|could you)\s+)?"
 _VERB = r"(?P<verb>find|open|read|summari[sz]e)\s+"
@@ -212,10 +214,15 @@ def _walk_candidates(roots: list[Path], wanted: set[str], exact_basenames: set[s
     return found
 
 
-def _locate(name: str, explicit: bool, *, drafting: bool = False) -> tuple[Path, list[Path]] | list[Path] | str | None:
+def _locate(
+    name: str, explicit: bool, *, drafting: bool = False, roots: list[Path] | None = None,
+) -> tuple[Path, list[Path]] | list[Path] | str | None:
     """The matching file with its allowed roots, a reply, or None to leave the turn alone."""
     scoped = connection_scopes.enabled()
-    roots = file_search.expand_search_roots() if scoped or get_settings().file_search_roots.strip() else []
+    if roots is None:
+        roots = _COMPARE_ROOTS.get()
+    if roots is None:
+        roots = file_search.expand_search_roots() if scoped or get_settings().file_search_roots.strip() else []
     if not roots:
         if not explicit:
             return None
@@ -373,13 +380,20 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
     # HEA-532 opts in separately from existing local-file opens.
     compare_enabled = os.getenv("HEARTH_FILE_COMPARE", "").strip().lower() in {"1", "true", "yes", "on"}
     if compare_enabled and (pair := requested_pair(text)):
+        roots = connection_scopes.folders()
+        if not roots:
+            return FileReadTurn(reply=connection_scopes.denied(connection_scopes.NO_CONNECTED_FOLDERS))
         timeout = settings.document_extract_timeout_sec
         if timeout <= 0:
             timeout = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
+        # to_thread carries the turn's saved roots to both lookups in compare_local_files.
+        token = _COMPARE_ROOTS.set(roots)
         try:
             reply = await asyncio.wait_for(asyncio.to_thread(compare_local_files, pair, settings), timeout)
         except TimeoutError:
             reply = TIMEOUT_REPLY
+        finally:
+            _COMPARE_ROOTS.reset(token)
         return FileReadTurn(reply=reply, searched=any("/" not in name for name in pair))
     if _FOLLOWUP.match(text) or asks_for_next_part(text):
         stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
@@ -407,7 +421,12 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
             return None  # an uploaded attachment of that name keeps its usual path
         # HEA-266: an explicit "local file" ask searches the allowed folders even when an
         # uploaded attachment shares the name.
-        located = await asyncio.to_thread(_locate, name, explicit)
+        roots = connection_scopes.folders()
+        if not roots:
+            if not explicit:
+                return None  # a loose name may belong to another handler
+            return FileReadTurn(reply=connection_scopes.denied(connection_scopes.NO_CONNECTED_FOLDERS))
+        located = await asyncio.to_thread(_locate, name, explicit, roots=roots)
         searched = not (name.startswith("~") or "/" in name) and located not in (None, NO_FOLDERS)
         if not isinstance(located, tuple):
             return None if located is None else FileReadTurn(reply=located, searched=searched)

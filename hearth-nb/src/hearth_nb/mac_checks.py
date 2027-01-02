@@ -14,7 +14,9 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
+from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
@@ -28,7 +30,7 @@ from hearth_nb.flags import flag_env_value
 from hearth_nb.reminders.runtime import default_user_timezone
 from hearth_nb.scheduled_tasks.schedule import _clock
 from hearth_nb.secret_redaction import redact_reply
-from hearth_nb.store.db import get_hearth_db
+from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 logger = logging.getLogger(__name__)
 
@@ -398,6 +400,17 @@ async def handle(settings: Any, payload: dict) -> dict:
         ideas = await mac_ideas(datetime.fromtimestamp(clock(), local_zone()))
         return {"ideas": [idea.model_dump() for idea in ideas]}
     chat = payload["chat"]
+    if action in ("classify", "say"):
+        result = await _classify(settings, chat, payload)
+        if submission := result.get("submission"):
+            if action == "classify" or payload.get("phase") == "classify":
+                # The native runtime carries either a complete reply or the structured
+                # action to submit. Only the second invocation can change a check.
+                return {"reply": json.dumps(submission)}
+            return _submit(settings, str(chat or ""), submission)
+        return result
+    if action == "submit":
+        return _submit(settings, str(chat or ""), payload)
     if action in ("starter_preview", "starter_activate"):
         activating = action == "starter_activate"
         if activating and not enabled():
@@ -440,62 +453,143 @@ async def handle(settings: Any, payload: dict) -> dict:
     store, chat = CheckStore(settings.data_dir), str(chat)
     check = store.get(chat)
     card_action = action in ("approve", "decline", "pause", "resume")
-    if action == "say":
-        text = str(payload.get("text") or "")
-        words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
-        turn_id = payload.get("turn_id")
-        turn_id = turn_id if isinstance(turn_id, str) else ""
-        previous = payload.get("previous_turn_id")
-        reminder_request = _weekday_request(text)
-        controls = " ".join(text.casefold().split())
-        listing = controls in {"list reminders", "list my reminders"}
-        stop = "stop reminder"
-        if listing or controls == stop or controls.startswith(stop + " ") or reminder_request is not None:
-            if not _reminders_enabled():
-                return {"reply": "Weekday reminders are off."}
-            saved_chat = payload["chat"]
-            if not isinstance(saved_chat, str) or not saved_chat.strip():
-                return {"reply": "Open a saved chat to manage its reminders."}
-            if reminder_request is None:
-                target = None if listing else controls[len(stop):].strip()
-                return {"reply": store.reminder_reply(chat, target)}
-            if (reminder := store.reminder(chat)[0]) and reminder.state == "confirmed":
-                return {"reply": "This chat already has a weekday reminder. Stop it before making another."}
-            if check is not None and check.state == "proposed":
-                return {"reply": "An early-meeting check is waiting for approval. Review or decline it first."}
-            at, task = reminder_request
-            if not at:
-                return {"reply": "What time on weekdays? Include AM or PM, or use a time like 17:30."}
-            task = " ".join(redact_reply(task).split())
-            if not task or len(task) > 120:
-                return {"reply": "What should I remind you to do? Use a short task."}
-            reminder = _WeekdayReminder(state="pending", task=task, at=at, next_day=now.date(), proposal_id=turn_id)
-            if not store.propose_reminder(chat, reminder):
-                return {"reply": "A check or reminder is already waiting or active in this chat."}
-            return {"reply": f"I can remind you here on weekdays at {_spoken(at)} to {task}. Say yes to confirm."}
-        if words in _YES | _NO:
-            reminder, body = store.reminder(chat) if _reminders_enabled() else (None, "")
-            if reminder and reminder.state == "pending" and previous and reminder.proposal_id == previous:
-                return {"reply": store.answer_reminder(chat, reminder, body, words in _YES, now)}
-            if check is not None and check.state == "proposed" and previous and check.proposal_id == previous:
-                action = "approve" if words in _YES else "decline"
-            elif (check is not None and check.state == "proposed") or (reminder and reminder.state == "pending"):
-                return {"reply": _NO_PROPOSAL}
-            else:
-                return {"reply": ""}
-        else:
-            request = await _read(settings, text, check)
-            if request is None or request.operation == "none":
-                return {"reply": ""}
-            action = request.operation
-            if action == "change" and check is None:
-                action = "create"
-            if action in ("create", "change"):
-                return {"reply": _set(store, chat, check, request, now, turn_id)}
-    reply, outcome = _apply(store, chat, check, action, now, typed=not card_action and action in ("approve", "decline"))
+    reply, outcome = _apply(store, chat, check, action, now)
     if not card_action or outcome == "changed":
         store.publish(now)
     return {"reply": reply, "outcome": outcome} if card_action else {"reply": reply}
+
+
+def _read_body(data_dir: Path, chat: str, table: Literal["mac_checks", "mac_weekday_reminders"]) -> str:
+    # The normal store runs migrations and creates tables on open. Classification
+    # must leave existing checks alone and must not initialize a new store.
+    path = resolve_hearth_db_path(data_dir)
+    if not path.is_file():
+        return ""
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            return ""
+        row = conn.execute(f"SELECT body FROM {table} WHERE chat=?", (chat,)).fetchone()
+    return row[0] if row else ""
+
+
+async def _classify(settings: Any, chat: Any, payload: dict) -> dict:
+    text = str(payload.get("text") or "")
+    controls = " ".join(text.casefold().split())
+    listing = controls in {"list reminders", "list my reminders"}
+    stop = "stop reminder"
+    turn_id = payload.get("turn_id")
+    turn_id = turn_id if isinstance(turn_id, str) else ""
+    reminder_request = _weekday_request(text)
+    if listing or controls == stop or controls.startswith(stop + " ") or reminder_request is not None:
+        if not _reminders_enabled():
+            return {"reply": "Weekday reminders are off."}
+        if not isinstance(chat, str) or not chat.strip():
+            return {"reply": "Open a saved chat to manage its reminders."}
+        if reminder_request is not None:
+            at, task = reminder_request
+            return {"reply": "", "submission": {
+                "operation": "propose_reminder", "at": at, "task": task, "turn_id": turn_id,
+            }}
+        operation = "list_reminders" if listing else "stop_reminder"
+        return {"reply": "", "submission": {"operation": operation, "target": controls[len(stop):].strip()}}
+
+    chat = str(chat or "")
+    body = _read_body(settings.data_dir, chat, "mac_checks")
+    check = Check(**json.loads(body)) if body else None
+    words = " ".join(text.casefold().replace(",", " ").split()).strip(" .!")
+    if words in _YES | _NO:
+        previous = payload.get("previous_turn_id")
+        reminder = None
+        if _reminders_enabled():
+            body = _read_body(settings.data_dir, chat, "mac_weekday_reminders")
+            if body:
+                try:
+                    reminder = _WeekdayReminder.model_validate_json(body)
+                except ValueError:
+                    pass
+        pending_reminder = reminder is not None and reminder.state == "pending"
+        if pending_reminder and previous and reminder.proposal_id == previous:
+            operation = "approve_reminder" if words in _YES else "decline_reminder"
+            return {"reply": "", "submission": {"operation": operation, "previous_turn_id": previous}}
+        if check is not None and check.state == "proposed":
+            if previous and check.proposal_id == previous:
+                operation = "approve" if words in _YES else "decline"
+                return {"reply": "", "submission": {
+                    "operation": operation, "proposal": _check_body(check), "previous_turn_id": previous,
+                }}
+            return {"reply": _NO_PROPOSAL}
+        return {"reply": _NO_PROPOSAL if pending_reminder else ""}
+
+    request = await _read(settings, text, check)
+    if request is None or request.operation == "none":
+        return {"reply": ""}
+    return {"reply": "", "submission": {**request.model_dump(), "turn_id": turn_id}}
+
+
+def _submit(settings: Any, chat: str, payload: dict) -> dict:
+    if not enabled():
+        return {"reply": "Checks are off."}
+    if not chat.strip():
+        return {"reply": "Open a saved chat to manage its checks."}
+    action = payload.get("operation")
+    if action in ("list_reminders", "stop_reminder", "propose_reminder", "approve_reminder", "decline_reminder"):
+        if not _reminders_enabled():
+            return {"reply": "Weekday reminders are off."}
+        return {"reply": _submit_reminder(CheckStore(settings.data_dir), chat, action, payload)}
+
+    request = None
+    if action not in ("approve", "decline"):
+        request = _Request.model_validate({field: payload.get(field) for field in _Request.model_fields})
+        if request.operation == "none":
+            return {"reply": ""}
+    now = datetime.fromtimestamp(clock(), local_zone())
+    store = CheckStore(settings.data_dir)
+    check = store.get(chat)
+    if request is None:
+        previous = payload.get("previous_turn_id")
+        if (check is None or check.state != "proposed" or not previous or check.proposal_id != previous
+                or payload.get("proposal") != _check_body(check)):
+            return {"reply": "This check changed. Review it before trying again."}
+    elif request.operation in ("create", "change"):
+        turn_id = payload.get("turn_id")
+        return {"reply": _set(store, chat, check, request, now, turn_id if isinstance(turn_id, str) else "")}
+    reply, _ = _apply(store, chat, check, action, now, typed=request is None)
+    store.publish(now)
+    return {"reply": reply}
+
+
+def _submit_reminder(store: CheckStore, chat: str, action: str, payload: dict) -> str:
+    if action in ("list_reminders", "stop_reminder"):
+        target = None if action == "list_reminders" else str(payload.get("target", ""))
+        return store.reminder_reply(chat, target)
+
+    now = datetime.fromtimestamp(clock(), local_zone())
+    reminder, body = store.reminder(chat)
+    if action in ("approve_reminder", "decline_reminder"):
+        previous = payload.get("previous_turn_id")
+        if reminder is None or reminder.state != "pending" or not previous or reminder.proposal_id != previous:
+            return _NO_PROPOSAL
+        return store.answer_reminder(chat, reminder, body, action == "approve_reminder", now)
+
+    if reminder is not None and reminder.state == "confirmed":
+        return "This chat already has a weekday reminder. Stop it before making another."
+    check = store.get(chat)
+    if check is not None and check.state == "proposed":
+        return "An early-meeting check is waiting for approval. Review or decline it first."
+    at = payload.get("at")
+    if not isinstance(at, str) or not at or not re.fullmatch(_TIME, at):
+        return "What time on weekdays? Include AM or PM, or use a time like 17:30."
+    task = " ".join(redact_reply(str(payload.get("task") or "")).split())
+    if not task or len(task) > 120:
+        return "What should I remind you to do? Use a short task."
+    turn_id = payload.get("turn_id")
+    reminder = _WeekdayReminder(
+        state="pending", task=task, at=at, next_day=now.date(),
+        proposal_id=turn_id if isinstance(turn_id, str) else "",
+    )
+    if not store.propose_reminder(chat, reminder):
+        return "A check or reminder is already waiting or active in this chat."
+    return f"I can remind you here on weekdays at {_spoken(at)} to {task}. Say yes to confirm."
 
 
 def _set(store: CheckStore, chat: str, check: Check | None, request: _Request, now: datetime, turn_id: str) -> str:

@@ -1,0 +1,83 @@
+{
+  "accounting_since": "2026-12-29T23:54:06.634189+00:00",
+  "amendments": [
+    {
+      "at": "2026-12-31T02:39:33.730813+00:00",
+      "because": "Record the operator-approved scope for this build",
+      "done_when": "With the existing file features enabled, the file-read turn and file-search tool use only valid folders saved in Connections, even when HEARTH_NB_CONNECTION_SCOPES is off. With no connected folder, both tell the user to connect a folder in Connections before any source file is opened or any folder is searched. Synthetic fixtures prove that reads and searches work inside a connected folder, outside paths and symlink escapes are refused, and disconnecting blocks the next request without a restart. HEARTH_FILE_SEARCH_ROOTS alone grants no access. The fixtures verify that neither operation creates, changes, or moves files in the source folders. Keep flag defaults and other local-file features outside this slice. Complete Forge's cross-family local safety review and CI before merge. Change only: hearth-nb/src/hearth_nb/connection_scopes.py, hearth-nb/src/hearth_nb/file_read_turn.py, hearth-nb/src/hearth_nb/tools/file_search.py, hearth-nb/tests/test_connect_before_read_files.py, evals/features/hea740-connect-before-read-files.yaml. Add a NEW eval case at evals/features/hea740-connect-before-read-files.yaml naming HEA-740 (never edit existing eval datasets). For substantial work, look for existing open-source options (MIT, Apache-2.0 or BSD; no copyleft) before building custom code, and name the one chosen or why none fit. No refactors; non-test changes within 400 lines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/."
+    }
+  ],
+  "base": "1e08e6e22fc639935dd722082004424caffcea9e",
+  "branch": "fix/hea-740",
+  "chat": {
+    "approval": null,
+    "claude": null,
+    "conversation": "01a2c439-e599-7ba3-a831-2a609e1691a5",
+    "head": null,
+    "start": "11e3829cfdba18f3af624bd9f373882990634e6a"
+  },
+  "done_when": "With the existing file features enabled, the file-read turn and file-search tool use only valid folders saved in Connections, even when HEARTH_NB_CONNECTION_SCOPES is off. With no connected folder, both tell the user to connect a folder in Connections before any source file is opened or any folder is searched. Synthetic fixtures prove that reads and searches work inside a connected folder, outside paths and symlink escapes are refused, and disconnecting blocks the next request without a restart. HEARTH_FILE_SEARCH_ROOTS alone grants no access. The fixtures verify that neither operation creates, changes, or moves files in the source folders. Keep flag defaults and other local-file features outside this slice. Complete Forge's cross-family local safety review and CI before merge. Change only: hearth-nb/src/hearth_nb/connection_scopes.py, hearth-nb/src/hearth_nb/file_read_turn.py, hearth-nb/src/hearth_nb/tools/file_search.py, hearth-nb/tests/test_connect_before_read_files.py, evals/features/hea740-connect-before-read-files.yaml. Add a NEW eval case at evals/features/hea740-connect-before-read-files.yaml naming HEA-740. For substantial work, consider existing open-source options (MIT, Apache-2.0 or BSD; no copyleft). Name the option chosen or why none fit. No refactors. Non-test changes stay within 400 lines. Ship new non-safety features enabled by default once their own eval passes on current main. Keep new safety-path features disabled by default pending Forge safety review. This includes work that sends, spends, changes user data, or accesses personal sources, and any slice marked safety or matching the gate's safety paths. Keep existing feature defaults unchanged unless an approved rollout specifically changes them. Outside the five approved paths, you may add or update synthetic tests under tests/, hearth-nb/tests/, or hearth-nb-dev/src/hearth_nb_dev/eval/, and update existing shared test fixtures (including conftest.py, *_fixture.py, *_fixtures.py and files in fixture directories there). Use synthetic data only, preserve coverage and product behavior, and record every extra path for review. Never edit existing eval datasets or baselines. When an approved slice leaves ticket acceptance criteria unfinished, list them under a standalone REMAINING ACCEPTANCE CRITERIA: heading. Keep optional suggestions under FOLLOW-UPS:. Operator answer for this slice (within the safety and protected-path rules): Operator answer: Yes \u2014 you may add synthetic test or fixture files and update older pytest and shared eval fixtures to save synthetic Connections selections without changing product behavior. Do not edit existing eval datasets or evals/baselines. Standing rules: Dot and Duet are retired; never contact or coordinate with them. Do not contact Architecture or wait for its review. Never create or edit files under evals/baselines/.",
+  "fix_kind": "mechanical",
+  "fix_kind_explicit": false,
+  "human_touches": 1,
+  "kind": "fix",
+  "known": [],
+  "review": {
+    "blocking_level": "P1",
+    "branch_diff": "8b8a3c819774b840aa4ea2703ad79f2f195c7e8969bdb8b4501a17a76203e855",
+    "changed": "ee4da5ea3945737f29c99227174438458a869417e29ec0768f292795c6aa4951",
+    "commit": "531eb87a1a4435caec0b8d0f26b78f270989ef33",
+    "dismissals": [],
+    "family": "claude",
+    "finding_numbers": {},
+    "findings": [],
+    "id": "72f0b018-46d4-4088-86ef-e8a4ce6afc8b",
+    "last_finding_number": 0,
+    "review_inputs": {
+      "cited": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "product": "25b2d49b2699bf78aa7b61c2aa79ca12aee04a94aea7c7a4d5c7ccbc05b992f7",
+      "proof": "123488c6a972ba36be9ab552754a8b0bcc71d8c85e8ef3e1b404b14a811c6aac",
+      "requirements": "4c2be7765e6b76e065f2363ce030e9cb430dc669c267b24a05363b4cc53fe605",
+      "review_level": "P1",
+      "tests_workflows": "1b00017d2d263fe4eea5a8616675d4fd7fc411d2a14113e59c3260f6852a27a8"
+    },
+    "status": "clean"
+  },
+  "reviewer": "claude",
+  "round": 2,
+  "status": "waiting for checks",
+  "steps": [
+    {
+      "at": "2026-12-29T23:54:06.618829+00:00",
+      "step": "start"
+    },
+    {
+      "at": "2026-12-29T23:54:16.741173+00:00",
+      "round": 1,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T02:39:51.637838+00:00",
+      "round": 2,
+      "step": "resume"
+    },
+    {
+      "at": "2026-12-31T02:49:03.860053+00:00",
+      "step": "review"
+    }
+  ],
+  "stuck": {
+    "close": null,
+    "head": "adfc7d7741cebe014625dd578fba93f0b30cc9e9",
+    "keys": {},
+    "round": null
+  },
+  "tool": "codex",
+  "touch_ids": [
+    "a49111c62b357010bc344065"
+  ],
+  "touch_tracking": true,
+  "touches": 1,
+  "why": "HEA-740 slice: Connect-before-read for files in connected folders (HEA-709 follow-up)",
+  "worker": "codex"
+}

@@ -158,6 +158,117 @@ def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> s
     )
 
 
+_NOTE_ADV = r"(?:(?:just|also|\w+ly)\s+)*"
+_NOTE_LEAD = (
+    r"(?:(?:please|kindly|and|then|help(?:\s+me)?|(?:can|could|would|will)\s+(?:you|i|we)(?:\s+be\s+able\s+to)?"
+    r"|(?:i|we)\s+(?:need|want)\s+you\s+to|i(?:'d|\s+would)\s+like\s+(?:you\s+)?to)[,\s]+)*"
+)
+_NOTE_VERB = r"(?:summari[sz]e|rewrite|tl;?dr)\b"
+_NOTE_NOUN = r"(?:provide|give|write|draft|make|get|have|need|want)(?:\s+me)?(?:\s+an?)?(?:\s+\w+)?\s+(?:summary|tl;?dr|rewrite)\b"
+# A complete request: lead words, the verb or noun form, then nothing or a reference to the note.
+_NOTE_REQUEST = re.compile(
+    rf"(?:(?:would|do)\s+you\s+mind\s+{_NOTE_ADV}(?:summari[sz]ing|rewriting)\b|{_NOTE_LEAD}{_NOTE_ADV}(?:{_NOTE_VERB}|{_NOTE_NOUN}))",
+    re.IGNORECASE,
+)
+_NOTE_NOUNS = r"(?:notes?|text|passage|paragraph|message|email|article|content|draft|thread|letter|snippet|excerpt)"
+_NOTE_FUNC = r"(?:and|for|into|in|of|to|as|more|less|please|briefly|concisely|formally|casually|so|with|but|keep|below|above)"
+# The tail must open with a reference to the note, not merely contain "this" (as in "this app").
+_NOTE_REFERENCE = re.compile(
+    rf"[\s,]*(?:(?:of|for|on|about)\s+)?(?:"
+    rf"(?:this|that|these|those|the|my|following)\s+(?:following\s+)?{_NOTE_NOUNS}\b"
+    rf"|(?:(?:the\s+)?following|this|that|these|those|it|below|above)\b(?!\s+(?!{_NOTE_FUNC}\b)[a-z]))",
+    re.IGNORECASE,
+)
+# "in TextEdit", "from my inbox": a named place after the reference means ordinary chat.
+# "in three bullets" or "in a formal tone" are formatting instructions, not places.
+_NOTE_PLACE = re.compile(r"\b(?:in|on|from|inside|within)\s+([\w'’-]+)(?:\s+([\w'’-]+))?", re.IGNORECASE)
+_NOTE_PLACE_WORDS = {"the", "my", "our", "your", "this", "that", "these", "those"}
+_NOTE_FORMAT_WORDS = {"same", "following", "first", "second", "third", "style", "form", "tone", "voice", "format", "language", "way", "order"}
+
+
+# Consume escaped characters inside labels as the boundary scanner does.
+_NOTE_QUOTED = re.compile(
+    r'"(?:\\.|[^"\\])*"|“(?:\\.|[^”\\])*”|‘(?:\\.|[^’\\])*’'
+    r"|(?<!\w)'(?:\\.|[^'\\])*'(?!\w)|\([^)]*\)|\[[^\]]*\]"
+)
+# Conditional capability questions and follow-up questions are ordinary chat.
+_NOTE_CHAT_CLAUSE = re.compile(
+    r"\?.*\S|\b(?:if|unless)\b"
+    r"|\b(?:or|but)\s+(?:is|are|was|were|does|do|did|can|could|will|would|should|why|how|what|when|where|who)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _names_place(tail: str) -> bool:
+    for m in _NOTE_PLACE.finditer(tail):
+        word, nxt = m.group(1), (m.group(2) or "").lower()
+        if word[0].isupper() or (word.lower() in _NOTE_PLACE_WORDS and nxt not in _NOTE_FORMAT_WORDS):
+            return True
+    return False
+
+_NOTE_HEAD_MAX = 400
+_CLOSING_QUOTE = {'"': '"', "“": "”", "'": "'", "‘": "’"}
+
+
+def _split_note_boundary(text: str) -> tuple[str, str, str] | None:
+    """Split at the first newline, or the first colon outside quotes, brackets, times and URLs."""
+    close, depth, skip = "", 0, False
+    for i in range(min(len(text), _NOTE_HEAD_MAX)):
+        ch, prev = text[i], text[i - 1] if i else " "
+        if skip and ch != "\n":
+            skip = False
+            continue
+        nxt = text[i + 1] if i + 1 < len(text) else " "
+        if ch == "\n":
+            return text[:i].rstrip(" \t\r"), "", text[i + 1 :]
+        if close:
+            if ch == "\\":
+                skip = True
+            elif ch == close and (ch not in "'’" or not nxt.isalnum()):
+                close = ""
+        elif ch in _CLOSING_QUOTE and (ch not in "'‘" or prev.isspace() or prev in "([="):
+            close = _CLOSING_QUOTE[ch]
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+        elif ch == ":" and not depth:
+            if (prev.isdigit() and nxt.isdigit()) or (text[i + 1 : i + 3] == "//" and re.search(r"\b(?:https?|ftps?|sftp|file|wss?)$", text[:i], re.I)):
+                continue
+            rest = text[i + 1 :]
+            after = re.match(r"[ \t]*\r?\n| (?=\S)", rest)
+            return text[:i], ":", rest[after.end() :] if after else rest
+    return None
+
+
+def _is_note_request(head: str) -> bool:
+    match = _NOTE_REQUEST.match(head)
+    if not match:
+        return False
+    tail = head[match.end() :]
+    if not tail.strip():
+        return True
+    ref = _NOTE_REFERENCE.match(tail)
+    if not ref:
+        return False
+    rest = _NOTE_QUOTED.sub(" ", tail[ref.end() :])
+    return not _names_place(rest) and not _NOTE_CHAT_CLAUSE.search(rest)
+
+
+def wrap_pasted_note_message(text: str, *, nonce: str | None = None) -> str:
+    """HEA-675: keep an explicit summarize/rewrite request outside its pasted note and wrap the note.
+
+    The request is the first line (up to a colon). The note after that separator is kept
+    byte for byte (no scrubbing or stripping) so it stays usable as source material.
+    Messages without an explicit request-then-note boundary return unchanged.
+    """
+    split = _split_note_boundary(text or "")
+    if not split or not split[2].strip() or not _is_note_request(split[0]):
+        return text
+    head, colon, note = split
+    return f"{head.rstrip()}{colon}\n\n{_wrap_untrusted_page('pasted-note', note, nonce=nonce)}"
+
+
 def adopt_research_page_for_tool(url: str, body: str) -> str:
     """Sanitize and label fetched page text for tool results (always, not flag-gated)."""
     norm_url = (url or "").strip()

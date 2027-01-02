@@ -1,0 +1,19 @@
+# HEA-789 drives the real engine over synthetic Unix sockets with a fixture model.
+name: hea789-mac-chat-engine-route
+cases:
+  - name: hea789-authenticated-engine-turn
+    inputs:
+      prompt: "Write a short greeting for a fictional robot."
+    metadata:
+      source: HEA-789
+      area: mac
+      channel: mac
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "unused by the synthetic socket scenario"
+      mac_chat_engine_route_eval: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Mac chat isolated its replies, refused untrusted and replayed requests, and stopped on disconnect."

@@ -33,6 +33,14 @@ Native **menu bar** supervisor for `hearth-daemon`: guided onboarding, LaunchAge
 4. Use the menu bar **flame** icon for status, start/stop, logs, and settings.
    To preview local first launch on a fresh profile, pass `-hearth.firstLaunch.enabled YES` in the Xcode scheme. Hearth requires Ollama with cloud features disabled and stores redacted history in `~/Library/Application Support/Hearth/local-chat-v3.json`.
 
+## Mac Settings defaults
+
+| User default | When unset | When explicitly false | Rollout |
+|--------------|------------|-----------------------|---------|
+| `hearth.macWorkspace.appLock.enabled` | Shows **Lock Hearth with Touch ID** and honors the lock preference | Hides the switch and disables the workspace lock | HEA-828 approved the visible-by-default switch |
+| `hearth.macWorkspace.lockOnLaunch` | The switch is off and chat opens without authentication | Chat opens without authentication | Turning the switch on or off requires Mac authentication |
+| `hearth.passwordStore.settings.enabled` | Hides **Passwords…** | Hides **Passwords…** | Explicit enablement required |
+
 ## What the app manages
 
 | Path | Purpose |

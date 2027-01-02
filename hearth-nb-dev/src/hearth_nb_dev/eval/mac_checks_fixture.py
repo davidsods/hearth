@@ -687,14 +687,23 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
             conn.execute("DELETE FROM mac_check_runs")
         for name in (mac_debug.DELIVERY, mac_checks.SNAPSHOT):
             (settings.data_dir / name).unlink(missing_ok=True)
+        submission = None
         for step in script["steps"]:
             now[0] = datetime.fromisoformat(step["at"]).replace(tzinfo=ZONE).timestamp()
             calendar_read.set_calendar_backend_for_tests(calendar(step))
             scopes = {"calendar": {"id": "synthetic", "label": "Work · Test"} if step.get("calendar", True) else None}
             (settings.data_dir / "connection-scopes.json").write_text(json.dumps(scopes))
             reply = ""
-            if "action" in step:
-                reply = (await mac_checks.handle(settings, {"chat": step.get("chat", CHAT), **step["action"]}))["reply"]
+            chat = step.get("chat", CHAT)
+            if step.get("submit_classified"):
+                reply = (await mac_checks.handle(settings, {"chat": chat, "action": "submit", **submission}))["reply"]
+                submission = None
+            elif "action" in step:
+                reply = (await mac_checks.handle(settings, {"chat": chat, **step["action"]}))["reply"]
+                if "classified" in step:
+                    submission = json.loads(reply) if reply else {}
+                    assert submission.get("operation") == step["classified"], submission
+                    assert [c.state for c in mac_checks.CheckStore(settings.data_dir).all()] == step["state"]
             else:
                 mac_checks.tick(settings)
                 mac_checks.tick(settings)
@@ -723,6 +732,8 @@ def use_mac_checks_eval_fixture(metadata, work_dir):
             patch("hearth_nb.research_ollama.ollama_json_chat", respond),
             patch.object(status_cli, "read_launchd_snapshot", lambda: status_cli.LaunchdSnapshot(True, 4812, 1, 0)),
         ):
+            if script.get("use_default_flag"):
+                os.environ.pop(mac_checks.FLAG, None)
             yield replay
     finally:
         calendar_read.set_calendar_backend_for_tests(None)

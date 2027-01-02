@@ -561,21 +561,34 @@ _LOCAL_NAMED_DOM = r"""([tick, limit, maxBytes]) => {
         }
         return {nodes, rows};
     }
+    function nativePanel(el) {
+        if (!(el instanceof HTMLButtonElement) || el.hasAttribute('command') ||
+            !(el.type === 'button' || el.type === 'submit' && !el.form)) return null;
+        const id = el.getAttribute('popovertarget'), root = el.getRootNode();
+        if (!id || !(root === doc || root instanceof ShadowRoot && root.mode === 'open')) return null;
+        const matches = [...root.querySelectorAll('[id]')].filter(node => node.id === id);
+        const panel = matches.length === 1 ? matches[0] : null;
+        return panel instanceof HTMLElement && panel === el.popoverTargetElement &&
+            panel.hasAttribute('popover') && el.popoverTargetAction !== 'hide' ? panel : null;
+    }
     function evidence(el) {
-        const panel = tick ? null : el.popoverTargetElement;
+        const panel = tick ? null : nativePanel(el);
         const roots = [...walk(doc)].flatMap(node => node.shadowRoot ? [node.shadowRoot] : []);
         const html = doc.documentElement.outerHTML + roots.map(root => root.innerHTML).join('\n');
         const text = doc.body.innerText + roots.map(root => root.textContent).join('\n');
-        const facts = (node, ownerOnly = false) => [
-            ['type','name','id','autocomplete','aria-label','alt','title','value'].map(key => node.getAttribute(key)).join(' '),
-            ownerOnly ? '' : [node.innerText, ...[...(node.labels || [])].map(label => label.textContent)].join(' '),
-            [node.matches('a[href],area[href]') ? new URL(node.getAttribute('href'), doc.baseURI).href : '', node.form?.action,
-                node.matches('form') ? node.action : '', node.hasAttribute('formaction') ? node.formAction : ''].filter(Boolean),
-        ];
+        const facts = (node, ownerOnly = false) => {
+            const href = node.matches('a,area')
+                ? node.getAttribute('href') ?? node.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : null;
+            return [
+                ['type','name','id','autocomplete','aria-label','alt','title','value'].map(key => node.getAttribute(key)).join(' '),
+                ownerOnly ? '' : [node.innerText ?? node.textContent, ...[...(node.labels || [])].map(label => label.textContent)].join(' '),
+                [href === null ? '' : new URL(href, node.baseURI).href, node.form?.action,
+                    node.matches('form') ? node.action : '', node.hasAttribute('formaction') ? node.formAction : ''].filter(Boolean),
+            ];
+        };
         const panelNodes = panel ? [...new Set([panel, ...(panel.shadowRoot ? walk(panel.shadowRoot, true) : []),
             ...walk(panel, true)])] : [];
-        const supported = tick || (el.type === 'button' || el instanceof HTMLButtonElement && !el.form && el.type === 'submit') &&
-            panel?.hasAttribute('popover') && el.popoverTargetAction !== 'hide' && !el.hasAttribute('command') &&
+        const supported = tick || !!panel && !panel.matches(':popover-open') &&
             !panelNodes.some(node => node.matches('iframe,frame,object,embed'));
         const submit = !tick && !!el.form && ['submit', 'image'].includes(el.type);
         const controls = [el, ...panelNodes];
@@ -588,6 +601,8 @@ _LOCAL_NAMED_DOM = r"""([tick, limit, maxBytes]) => {
     const initial = scan();
     let live, el, proof;
     const state = () => tick ? el.checked : proof.panel.matches(':popover-open');
+    const verified = () => doc === document && doc.URL === proof.data.url && el.isConnected &&
+        (tick || nativePanel(el) === proof.panel && proof.panel.isConnected) && state();
     return ([op, index, first]) => {
         if (op === 'initial') return initial.rows;
         if (op === 'scan') return (live = scan()).rows;
@@ -596,13 +611,19 @@ _LOCAL_NAMED_DOM = r"""([tick, limit, maxBytes]) => {
             if (el !== initial.nodes[first] || live.rows[index][1] || live.rows[index][2]) return null;
             return (proof = evidence(el)).data;
         }
-        if (op === 'verify') return doc === document && doc.URL === proof.data.url && el.isConnected &&
-            (tick || el.popoverTargetElement === proof.panel && proof.panel.isConnected) && state();
-        const now = scan(), fresh = evidence(el);
-        if (fresh.panel !== proof.panel || JSON.stringify(fresh.data) !== JSON.stringify(proof.data) ||
-            JSON.stringify(now.rows) !== JSON.stringify(live.rows) || now.nodes.some((node, i) => node !== live.nodes[i])) return now.rows;
+        if (op === 'verify') return verified();
+        try {
+            const now = scan();
+            if (JSON.stringify(now.rows) !== JSON.stringify(live.rows) ||
+                now.nodes.some((node, i) => node !== live.nodes[i])) return now.rows;
+            const fresh = evidence(el);
+            if (!fresh.data.supported || fresh.panel !== proof.panel ||
+                JSON.stringify(fresh.data) !== JSON.stringify(proof.data)) return 'handoff';
+        } catch {
+            return 'handoff';
+        }
         if (!state()) el.click();
-        return state() ? 'verified' : 'uncertain';
+        return verified() ? 'verified' : 'uncertain';
     };
 }"""
 
@@ -1180,16 +1201,17 @@ class PlaywrightBrowserBackend(BrowserBackend):
         async def on_dialog(dialog: Any) -> None:
             # A listener replaces Playwright's defaults for every dialog type.
             try:
-                if dialog.type == "confirm" and dialog.page is self._page and not scope.handoff:
+                if dialog.type in {"confirm", "prompt"} and dialog.page is self._page and not scope.handoff:
                     text = " ".join(sanitize_browser_text(scope.mask_filled(dialog.message)).split())
                     quoted = json.dumps(
                         cap_browser_visible_text(text, limit=_MAX_CONFIRM_TEXT_CHARS),
                         ensure_ascii=False,
                     )
                     # Stop before dismissing so resumed page scripts can't advance the task.
+                    kind = "prompt" if dialog.type == "prompt" else "confirmation"
                     scope.stop(
                         current,
-                        f'I dismissed a website confirmation. The untrusted site text was {quoted}. '
+                        f'I dismissed a website {kind}. The untrusted site text was {quoted}. '
                         'How would you like to proceed?',
                     )
             finally:
@@ -1481,13 +1503,16 @@ class PlaywrightBrowserBackend(BrowserBackend):
         """HEA-658: boxes and buttons by visible name, or None when the page can't be read."""
         if not self._page or self._reader_page or self._primary_page_closed():
             return None
+        scope = self._scope
+        inspect_local = (scope and self._inert and not (
+            self.manual_control or self.takeover or self.signed_in_profile or scope.named_control_tried or scope.handoff
+        ) and scope.on_local_named_page(self._page.url))
         try:
-            scope = self._scope
-            if scope and self._inert and not (self.manual_control or self.takeover or self.signed_in_profile or scope.named_control_tried
-                                             or scope.handoff) and scope.on_local_named_page(self._page.url):
+            if scope and inspect_local:
                 if self._named_document:
-                    await self._named_document[0].dispose()
+                    previous = self._named_document[0]
                     self._named_document = None
+                    await previous.dispose()
                 handle = await self._page.evaluate_handle(
                     _LOCAL_NAMED_DOM, [scope.tick_requested, _MAX_NAMED_OPTIONS, _MAX_PAGE_BYTES],
                 )
@@ -1500,6 +1525,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 return []
             return [ClickOption(kind, control, label) for kind, control, label in await self._page.evaluate(_NAMED_CONTROLS, _MAX_NAMED_OPTIONS)]
         except Exception:  # Browser errors can include private page data.
+            if scope and inspect_local:
+                scope.named_control_note = scope.stop(self._page.url, UNCLEAR_STEP)
+                return []
             return None
 
     async def perform_named_control(self, scope: BrowserHostScope) -> str:
@@ -1514,26 +1542,30 @@ class PlaywrightBrowserBackend(BrowserBackend):
         async def run(*args):
             return await page.evaluate("([run, ...args]) => run(args)", [handle, *args])
 
-        matches = scope.match_local_controls(await run("scan"))
-        if len(matches) > 1:
-            scope.failure = LINK_CLICK_MANY
-            return f"TOOL_ERROR: {scope.failure}"
-        proof = await run("evidence", matches[0], first) if matches else None
-        if not proof or proof["url"] != state.url:
-            return f"TOOL_ERROR: {NAMED_CONTROL_UNAVAILABLE}"
-        # CDP can see closed author shadow roots, where DOM inspection cannot attest uniqueness or safety.
-        cdp = await self._context.new_cdp_session(page)
         try:
-            tree = (await cdp.send("DOM.getDocument", {"depth": -1, "pierce": True}))["root"]
-            pending = [tree]
-            while pending:
-                node = pending.pop()
-                if node.get("shadowRootType") == "closed":
-                    return scope.stop(state.url, UNCLEAR_STEP)
-                pending.extend(node.get("children", ()))
-                pending.extend(node.get("shadowRoots", ()))
-        finally:
-            await cdp.detach()
+            matches = scope.match_local_controls(await run("scan"))
+            if len(matches) > 1:
+                scope.failure = LINK_CLICK_MANY
+                return f"TOOL_ERROR: {scope.failure}"
+            proof = await run("evidence", matches[0], first) if matches else None
+            if not proof or proof["url"] != state.url:
+                return (f"TOOL_ERROR: {NAMED_CONTROL_UNAVAILABLE}" if scope.tick_requested
+                        else scope.stop(state.url, UNCLEAR_STEP))
+            # CDP can see closed author shadow roots, where DOM inspection cannot attest uniqueness or safety.
+            cdp = await self._context.new_cdp_session(page)
+            try:
+                tree = (await cdp.send("DOM.getDocument", {"depth": -1, "pierce": True}))["root"]
+                pending = [tree]
+                while pending:
+                    node = pending.pop()
+                    if node.get("shadowRootType") == "closed":
+                        return scope.stop(state.url, UNCLEAR_STEP)
+                    pending.extend(node.get("children", ()))
+                    pending.extend(node.get("shadowRoots", ()))
+            finally:
+                await cdp.detach()
+        except Exception:  # The action has not started, and inspection could not finish.
+            return scope.stop(state.url, UNCLEAR_STEP)
         if step := navigation_barrier(state.url, signed_in_profile=True) or page_barrier(
             state.url, proof["html"], proof["text"],
         ):
@@ -1553,8 +1585,17 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._scope = None  # The local action receives no network grant.
         scope.failure = "I couldn't verify the result of the browser action. I won't retry it."
         result = await run("act")
+        if result == "handoff":
+            scope.failure = ""
+            return scope.stop(state.url, UNCLEAR_STEP)
         if isinstance(result, list):
-            scope.failure = LINK_CLICK_MANY if len(scope.match_local_controls(result)) > 1 else NAMED_CONTROL_UNAVAILABLE
+            if len(scope.match_local_controls(result)) > 1:
+                scope.failure = LINK_CLICK_MANY
+            elif scope.tick_requested:
+                scope.failure = NAMED_CONTROL_UNAVAILABLE
+            else:
+                scope.failure = ""
+                return scope.stop(state.url, UNCLEAR_STEP)
         if result != "verified":
             return f"TOOL_ERROR: {scope.failure}"
         html, text = await page.content(), await page.inner_text("body")

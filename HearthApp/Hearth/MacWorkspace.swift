@@ -57,6 +57,8 @@ struct MacWorkspace: View {
     @FocusState private var composerFocused: Bool
     @State private var composerAnchor = ComposerAnchor()
     private static let composerContentType = NSTextContentType(rawValue: "hearth.chatMessage")
+    private static let composerLabel = "Message Hearth"
+    private static let composerHelp = "Shift-Return adds a new line. Return sends the message."
 
     private static func composerField(in view: NSView) -> NSTextField? {
         if let field = view as? NSTextField, field.contentType == composerContentType { return field }
@@ -567,7 +569,7 @@ struct MacWorkspace: View {
                 if let origin { loadStarterPreview(in: origin) }
             }
         case .activity:
-            Activity(support: store.support)
+            Activity(support: store.support, navigation: navigation)
         case .privacyHistory:
             if privacyHistoryEnabled { PrivacyHistory(support: store.support) }
         case .debug:
@@ -584,16 +586,30 @@ struct MacWorkspace: View {
 
     private struct Activity: View {
         let support: URL
+        let navigation: SettingsNavigation?
         @State private var journal: Result<[HearthActivityEntry], Error>?
+        @State private var reload = 0
 
         var body: some View {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Activity").font(.title2).accessibilityHeading(.h1)
+                Text("Activity").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 switch journal {
                 case nil:
                     ProgressView("Loading activity…")
-                case .failure:
-                    ContentUnavailableView("Activity is unavailable", systemImage: "exclamationmark.circle")
+                case .failure(let error):
+                    let needsCurrentEngine = (error as? HearthActivityJournal.ReadError) == .currentEngineRequired
+                    ContentUnavailableView {
+                        Label(needsCurrentEngine ? "Activity appears once Hearth's current engine is running."
+                              : "Hearth couldn't read its activity log.", systemImage: "exclamationmark.circle")
+                    } actions: {
+                        Button("Retry") {
+                            journal = nil
+                            reload += 1
+                        }
+                        if needsCurrentEngine, let navigation {
+                            Button("Open Advanced Settings") { navigation.openAdvanced() }
+                        }
+                    }
                 case .success(let entries) where entries.isEmpty:
                     ContentUnavailableView("Hearth hasn't done anything for you yet.", systemImage: "clock")
                 case .success(let entries):
@@ -613,8 +629,9 @@ struct MacWorkspace: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(24)
-            .task {
-                journal = await Task.detached { Result { try HearthActivityJournal.read(in: support) } }.value
+            .task(id: reload) {
+                let result = await Task.detached { Result { try HearthActivityJournal.read(in: support) } }.value
+                if !Task.isCancelled { journal = result }
             }
         }
     }
@@ -1023,7 +1040,7 @@ struct MacWorkspace: View {
                             .disabled(chat.archived || chat.sending || chat.attachment != nil)
                             .help("Attach one text-based PDF")
                     }
-                    TextField("Message Hearth", text: Binding(
+                    TextField(Self.composerLabel, text: Binding(
                         get: { store.chats.first(where: { $0.id == chat.id })?.draft ?? "" },
                         set: { store.setDraft($0, in: chat.id) }
                     ), axis: .vertical)
@@ -1039,6 +1056,8 @@ struct MacWorkspace: View {
                         if let content = composerAnchor.reference.view?.window?.contentView,
                            let field = Self.composerField(in: content) {
                             field.isAutomaticTextCompletionEnabled = false
+                            field.setAccessibilityLabel(Self.composerLabel)
+                            field.setAccessibilityHelp(Self.composerHelp)
                         }
                         guard focusNewChat == chat.id else { return }
                         focusNewChat = nil
@@ -1049,7 +1068,7 @@ struct MacWorkspace: View {
                         composerFocused = true
                     }
                     .disabled(chat.sending)
-                    .accessibilityHint("Shift-Return adds a new line. Return sends the message.")
+                    .accessibilityHint(Self.composerHelp)
                     .onKeyPress(.return, phases: [.down, .repeat]) { press in
                         guard press.modifiers.contains(.shift) else { return .ignored }
                         // Keep selection, undo and the draft binding in the same native editor.
@@ -1722,8 +1741,14 @@ private struct WorkspaceConnections: View {
                                 .accessibilityValue(label)
                                 .accessibilityAddTraits(.isStaticText)
                         }
-                        Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
-                        Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
+                        Link(destination: FirstLaunchConnection.calendar.settingsURL) {
+                            Text("Review Privacy & Security").foregroundStyle(WorkspacePalette.cobalt)
+                        }
+                        .pointerStyle(.link)
+                        Link(destination: FirstLaunchConnection.notifications.settingsURL) {
+                            Text("Review Notifications").foregroundStyle(WorkspacePalette.cobalt)
+                        }
+                        .pointerStyle(.link)
                         telegramSetup
                     }
                 }
