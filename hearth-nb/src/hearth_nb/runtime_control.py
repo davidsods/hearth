@@ -8,7 +8,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from hearth_nb.flags import flag_env_value
+
 if TYPE_CHECKING:
+    from hearth_nb.app import HearthSettings
     from hearth_nb.turn.context import TurnContext
 
 
@@ -53,3 +56,31 @@ async def stop_all() -> int:
     # asyncio.wait leaves the completion signals intact if the control task is cancelled.
     await asyncio.wait([turn.finished for _, turn in turns])
     return len(turns)
+
+
+@dataclass(frozen=True)
+class MacStopAllResult:
+    enabled: bool
+    drained_turns: int
+    mac_checks_paused: int | None
+
+
+async def mac_stop_all(settings: HearthSettings) -> MacStopAllResult:
+    """Run from a separate control task on the chat event loop.
+
+    A pause count of None means the check store was skipped.
+    """
+    if not flag_env_value("HEARTH_NB_MAC_STOP_ALL_ENABLED"):
+        return MacStopAllResult(False, 0, None)
+
+    from hearth_nb import mac_checks
+
+    paused = None
+    try:
+        # Persist the pause before yielding to chat teardown so any in-flight
+        # calendar results that arrive during teardown are superseded.
+        if mac_checks.enabled():
+            paused = mac_checks.pause_enabled_checks(settings)
+    finally:
+        drained = await stop_all()
+    return MacStopAllResult(True, drained, paused)
