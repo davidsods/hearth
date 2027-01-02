@@ -57,6 +57,8 @@ struct MacWorkspace: View {
     @FocusState private var composerFocused: Bool
     @State private var composerAnchor = ComposerAnchor()
     private static let composerContentType = NSTextContentType(rawValue: "hearth.chatMessage")
+    private static let composerLabel = "Message Hearth"
+    private static let composerHelp = "Shift-Return adds a new line. Return sends the message."
 
     private static func composerField(in view: NSView) -> NSTextField? {
         if let field = view as? NSTextField, field.contentType == composerContentType { return field }
@@ -1050,7 +1052,7 @@ struct MacWorkspace: View {
                             .disabled(chat.archived || chat.sending || chat.attachment != nil)
                             .help("Attach one text-based PDF")
                     }
-                    TextField("Message Hearth", text: Binding(
+                    TextField(Self.composerLabel, text: Binding(
                         get: { store.chats.first(where: { $0.id == chat.id })?.draft ?? "" },
                         set: { store.setDraft($0, in: chat.id) }
                     ), axis: .vertical)
@@ -1066,6 +1068,8 @@ struct MacWorkspace: View {
                         if let content = composerAnchor.reference.view?.window?.contentView,
                            let field = Self.composerField(in: content) {
                             field.isAutomaticTextCompletionEnabled = false
+                            field.setAccessibilityLabel(Self.composerLabel)
+                            field.setAccessibilityHelp(Self.composerHelp)
                         }
                         guard focusNewChat == chat.id else { return }
                         focusNewChat = nil
@@ -1076,7 +1080,7 @@ struct MacWorkspace: View {
                         composerFocused = true
                     }
                     .disabled(chat.sending)
-                    .accessibilityHint("Shift-Return adds a new line. Return sends the message.")
+                    .accessibilityHint(Self.composerHelp)
                     .onKeyPress(.return, phases: [.down, .repeat]) { press in
                         guard press.modifiers.contains(.shift) else { return .ignored }
                         // Keep selection, undo and the draft binding in the same native editor.
@@ -1751,8 +1755,14 @@ private struct WorkspaceConnections: View {
                                 .accessibilityValue(label)
                                 .accessibilityAddTraits(.isStaticText)
                         }
-                        Link("Review Privacy & Security", destination: FirstLaunchConnection.calendar.settingsURL)
-                        Link("Review Notifications", destination: FirstLaunchConnection.notifications.settingsURL)
+                        Link(destination: FirstLaunchConnection.calendar.settingsURL) {
+                            Text("Review Privacy & Security").foregroundStyle(WorkspacePalette.cobalt)
+                        }
+                        .pointerStyle(.link)
+                        Link(destination: FirstLaunchConnection.notifications.settingsURL) {
+                            Text("Review Notifications").foregroundStyle(WorkspacePalette.cobalt)
+                        }
+                        .pointerStyle(.link)
                         telegramSetup
                     }
                 }
