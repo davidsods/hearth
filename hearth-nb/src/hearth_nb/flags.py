@@ -295,6 +295,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-46",
     ),
+    FlagSpec("HEARTH_NB_MAC_MEMORY_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-748"),
     FlagSpec(
         "HEARTH_NB_MEMORY_LEARN_ENABLED",
         FlagKind.OPT_IN_STRICT,
