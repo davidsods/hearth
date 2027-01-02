@@ -11,18 +11,24 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import json
+import logging
 import math
 import os
 import re
 import socket
+import stat
 import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
 from typing import Any, Protocol
+
+from pydantic import Field
+from pydantic_settings import BaseSettings
 
 from hearth_nb.progress import ProgressCallback, mac_progress_scope
 
@@ -31,6 +37,8 @@ LENGTH_PREFIX_BYTES = 4
 MAX_TEXT_CHARS = 4000
 MAX_PAYLOAD_BYTES = 32 * 1024
 _FIELDS = frozenset({"version", "chat_id", "request_id", "text"})
+_TURN_TIMEOUT_S = 120
+_log = logging.getLogger(__name__)
 
 
 class MacChatFrameError(ValueError):
@@ -391,3 +399,72 @@ def _reply_frame(reply: MacChatReply) -> bytes:
         body["text"] = "Hearth's reply was too long. Try asking for a shorter answer."
         payload = json.dumps(body).encode()
     return len(payload).to_bytes(LENGTH_PREFIX_BYTES, "big") + payload
+
+
+class _MacChatSettings(BaseSettings):
+    socket_path: str = Field(default="", validation_alias="HEARTH_NB_MAC_CHAT_SOCKET_PATH")
+    team_id: str = Field(default="", validation_alias="HEARTH_NB_MAC_CHAT_TEAM_ID")
+
+
+@asynccontextmanager
+async def mac_chat_listener(*, peer_security: _PeerSecurity | None = None) -> AsyncIterator[None]:
+    """Own the configured socket and its turns for the lifetime of the local engine."""
+    settings = _MacChatSettings()
+    gate = MacChatConnectionGate(settings.team_id, peer_security=peer_security)
+    if not settings.socket_path or gate._requirement is None:
+        yield
+        return
+
+    from hearth_nb.app import chat
+
+    path = Path(settings.socket_path)
+    if not path.is_absolute():
+        raise ValueError("Mac chat needs an absolute socket path.")
+    # The directory protects the address even on systems that ignore socket permissions.
+    parent = path.parent.stat()
+    if parent.st_uid != os.geteuid() or stat.S_IMODE(parent.st_mode) & 0o077:
+        raise ValueError("Mac chat needs a private socket folder owned by the engine user.")
+
+    async def serve(connection: socket.socket) -> None:
+        try:
+            await gate.serve(connection, chat, timeout_s=_TURN_TIMEOUT_S)
+        except (MacChatFrameError, OSError, TimeoutError):
+            # A refusal, disconnect or timeout ends only this connection.
+            pass
+        except Exception:
+            _log.error("Mac chat could not complete a turn.")
+
+    loop = asyncio.get_running_loop()
+    clients: dict[asyncio.Task[None], socket.socket] = {}
+
+    def close_client(task: asyncio.Task[None]) -> None:
+        # A task cancelled before it first runs still owns an accepted socket.
+        clients.pop(task).close()
+
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(path))
+        owned = path.lstat()
+        try:
+            path.chmod(0o600)
+            listener.listen()
+            listener.setblocking(False)
+
+            async with asyncio.TaskGroup() as tasks:
+                async def accept() -> None:
+                    while True:
+                        connection, _ = await loop.sock_accept(listener)
+                        task = tasks.create_task(serve(connection))
+                        clients[task] = connection
+                        task.add_done_callback(close_client)
+
+                accepting = tasks.create_task(accept())
+                try:
+                    yield
+                finally:
+                    accepting.cancel()
+                    for task in clients:
+                        task.cancel()
+        finally:
+            with suppress(FileNotFoundError):
+                if os.path.samestat(path.lstat(), owned):
+                    path.unlink()

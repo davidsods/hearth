@@ -168,6 +168,7 @@ def main() -> None:
         raise SystemExit(run_restore_cli(sys.argv[2:]))
     if command == "telegram":
         import asyncio
+        import signal
         from contextlib import suppress
 
         from hearth_nb.cutover import MissingTelegramToken, assert_nb_may_use_telegram_source
@@ -183,6 +184,7 @@ def main() -> None:
         from hearth_nb.egress import maybe_install_egress_hooks
         from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
         from hearth_nb.egress_policy import channel_egress_lifecycle
+        from hearth_nb.mac_chat_channel import mac_chat_listener
         from hearth_nb.ollama_client import OllamaUnavailableError
 
         maybe_install_egress_hooks()
@@ -205,12 +207,32 @@ def main() -> None:
                     with suppress(asyncio.CancelledError):
                         await preload_task
 
-        try:
-            asyncio.run(_telegram_with_channel_egress())
-        except MissingTelegramToken as exc:
-            # The guard returned only when a source existed. Resolving it can
-            # still find nothing; that must not become a traceback.
-            _exit_for_telegram_refusal(exc)
+        async def _run_engine() -> None:
+            loop = asyncio.get_running_loop()
+            engine = asyncio.current_task()
+            stopping = False
+
+            def _stop_during_startup() -> None:
+                nonlocal stopping
+                if not stopping and engine is not None:
+                    stopping = True
+                    engine.cancel()
+
+            # Telegram takes over SIGTERM once its channel is ready to stop.
+            with suppress(NotImplementedError):
+                loop.add_signal_handler(signal.SIGTERM, _stop_during_startup)
+            try:
+                async with mac_chat_listener():
+                    try:
+                        await _telegram_with_channel_egress()
+                    except MissingTelegramToken as exc:
+                        # The source can disappear after the startup guard succeeds.
+                        _exit_for_telegram_refusal(exc)
+            except asyncio.CancelledError:
+                if not stopping:
+                    raise
+
+        asyncio.run(_run_engine())
         return
     raise SystemExit(f"unknown command: {command}")
 

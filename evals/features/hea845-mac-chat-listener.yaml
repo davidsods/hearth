@@ -1,0 +1,18 @@
+name: hea845-mac-chat-listener
+cases:
+  - name: hea845-engine-owned-mac-chat-listener
+    inputs:
+      prompt: "Write a short greeting for a fictional robot."
+    metadata:
+      source: HEA-845
+      area: mac
+      channel: mac
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_mock_only_recorded_reply: true
+      mock_reply: "unused by the listener scenario"
+      mac_chat_listener_eval: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Mac chat authenticated peers, isolated replies, and closed its socket and turns on shutdown."
