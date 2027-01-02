@@ -149,6 +149,21 @@ def _run_default_rows_connections_case(tmp_path, connections_binary, dataset: Pa
 
 
 @pytest.mark.timeout(240)
+def test_hea840_calendar_selection(tmp_path, connections_binary):
+    dataset = ROOT / "evals/features/hea840-connections-calendar-selection.yaml"
+    case = yaml.safe_load(dataset.read_text())["cases"][0]
+    metadata = case["metadata"]
+    subprocess.run([str(connections_binary), str(tmp_path)], input=json.dumps({
+        "title": case["inputs"]["prompt"],
+        "reply": metadata["mock_reply"],
+        "calendars": metadata["calendars"],
+    }), text=True, check=True, timeout=40, env={
+        "HOME": str(tmp_path), "CFFIXED_USER_HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path), "PATH": "/usr/bin:/bin",
+    })
+
+
+@pytest.mark.timeout(240)
 def test_hea827_composer_and_review_links(tmp_path, connections_binary):
     dataset = ROOT / "evals/features/hea827-mac-accessibility-labels.yaml"
     case = yaml.safe_load(dataset.read_text())["cases"][0]
