@@ -53,6 +53,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_DIET_DISCLOSURE = re.compile(r"i(?:['’]m| am) (vegan|vegetarian|pescatarian)[.!]?", re.IGNORECASE)
+_ORDINARY_PREFERENCE_DISCLOSURE = re.compile(
+    r"(?:i (?:prefer|like|dislike) [\w'’ -]+"
+    r"|my favou?rite [\w -]+ is [\w'’ -]+)[.!]?",
+    re.IGNORECASE,
+)
+
 HEARTH_NB_PREFERENCE_TURN_ENABLED_ENV = "HEARTH_NB_PREFERENCE_TURN_ENABLED"
 _TURN_MEMORY: contextvars.ContextVar[HearthDbStore | None] = contextvars.ContextVar(
     "hearth_nb_turn_hearth_db",
@@ -634,17 +641,59 @@ async def apply_preference_turn_before_agent(
     elif learning and allow_offer and (pref is None or pref.consent_fact is not None):
         if channel == "hearth-nb":
             fact = await stage_offer(settings, store, user_text, extracted=pref and pref.consent_fact)
-            if (
-                fact is not None and fact.requires_health_opt_in
-                and not flag_env_value(HEALTH_MEMORY_OPT_IN_FLAG)
-            ):
-                setup.early_reply = HEALTH_MEMORY_OFF_NOTICE
-            else:
-                setup.offer = fact
+            if fact is None:
+                return setup
+            if fact.requires_health_opt_in:
+                if flag_env_value(HEALTH_MEMORY_OPT_IN_FLAG):
+                    setup.offer = fact
+                else:
+                    setup.early_reply = HEALTH_MEMORY_OFF_NOTICE
+                return setup
+
+            setup.offer = fact
+            auto_turn = (
+                get_reminder_turn_context() if flag_env_value("HEARTH_NB_AUTOMATIC_MEMORY_SAVE_ENABLED") else None
+            )
+            if auto_turn is not None:
+                text = user_text.strip()
+                if diet := _DIET_DISCLOSURE.fullmatch(text):
+                    if fact.value.casefold() != diet[1].lower():
+                        return setup
+                    # Keep a single diet row even if the learner picks another valid key.
+                    fact = LearnedFact("diet", diet[1].lower())
+                elif not _ORDINARY_PREFERENCE_DISCLOSURE.fullmatch(text):
+                    return setup
+                setup.offer = None
+                setup.early_reply = _save_ordinary_preference(store, fact, auto_turn, settings.data_dir)
         elif channel == "telegram" and (draft := telegram_offer_draft.get()) is not None:
             if turn := get_reminder_turn_context():
                 draft.fact = setup.offer = await stage_offer(settings, store, user_text, telegram_chat_id=turn.chat_id)
     return setup
+
+
+def _save_ordinary_preference(
+    store: HearthDbStore, fact: LearnedFact, turn: ReminderTurnContext, data_dir: Path,
+) -> str | None:
+    from hearth_nb.action_journal import record_preference_save, undo_enabled
+
+    try:
+        saved = store.insert_preference(fact.key, fact.value)
+    except sqlite3.Error:
+        logger.warning("Could not store an automatically learned preference")
+        return "I couldn’t save that to memory."
+    if saved is None:
+        return None
+    if undo_enabled():
+        try:
+            record_preference_save(
+                chat_id=turn.chat_id, key=saved.key, prior=None,
+                source_message_id=turn.source_message_id, data_dir=data_dir,
+            )
+        except sqlite3.Error:
+            logger.warning("Could not record undo for an automatically learned preference")
+        else:
+            return "Saved to memory. Say “Undo that” to remove it."
+    return "Saved to memory."
 
 
 def bind_preference_turn_memory(store: HearthDbStore) -> contextvars.Token[HearthDbStore | None]:

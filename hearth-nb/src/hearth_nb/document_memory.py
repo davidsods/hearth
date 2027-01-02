@@ -427,6 +427,17 @@ class HearthDbStore(PreferenceStore):
         )
 
     def set_preference(self, key: str, value: str, *, source: str = "user") -> PreferenceFact:
+        fact = self._write_preference(key, value, source=source, replace=True)
+        assert fact is not None
+        return fact
+
+    def insert_preference(self, key: str, value: str, *, source: str = "user") -> PreferenceFact | None:
+        """Save a new preference without changing an existing row."""
+        return self._write_preference(key, value, source=source, replace=False)
+
+    def _write_preference(
+        self, key: str, value: str, *, source: str, replace: bool
+    ) -> PreferenceFact | None:
         cleaned_key = key.strip().lower().replace(" ", "_")
         if not cleaned_key:
             raise ValueError("Preference key must not be empty")
@@ -434,18 +445,21 @@ class HearthDbStore(PreferenceStore):
         if not cleaned_value:
             raise ValueError("Preference value must not be empty")
         updated = _utc_now()
+        on_conflict = (
+            "DO UPDATE SET value = excluded.value, source = excluded.source, updated_at = excluded.updated_at"
+            if replace else "DO NOTHING"
+        )
         with self._preferences(write=True) as crypto:
-            self._conn.execute(
-                """
+            cursor = self._conn.execute(
+                f"""
                 INSERT INTO preferences (key, value, source, updated_at)
                 VALUES (?, ?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    source = excluded.source,
-                    updated_at = excluded.updated_at
+                ON CONFLICT(key) {on_conflict}
                 """,
                 (cleaned_key, self._encode(cleaned_value, crypto), source, updated),
             )
+        if cursor.rowcount == 0 and not replace:
+            return None
         return PreferenceFact(
             key=cleaned_key, value=cleaned_value, source=source, updated_at=updated
         )

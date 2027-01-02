@@ -13,6 +13,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_APPLE_NOTES_ENABLED` | off | HEA-112 |  |
 | `HEARTH_NB_APPLE_NOTES_WRITE_ENABLED` | off | HEA-415 |  |
 | `HEARTH_NB_APPLE_REMINDERS_ENABLED` | off | HEA-256 |  |
+| `HEARTH_NB_AUTOMATIC_MEMORY_SAVE_ENABLED` | off | HEA-749 |  |
 | `HEARTH_NB_BACKUP_ENABLED` | off | HEA-105 |  |
 | `HEARTH_NB_BAKEOFF_EXTENDED_CANDIDATES_ENABLED` | off | HEA-46 |  |
 | `HEARTH_NB_BILLS_LEDGER_ENABLED` | off | HEA-542 |  |
