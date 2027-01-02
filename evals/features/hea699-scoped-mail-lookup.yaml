@@ -1,0 +1,27 @@
+# HEA-699: a Mac chat Mail look-up reads only the mailbox the user chose.
+# The synthetic mailbox is empty. The recorded model reply differs from the required text,
+# so both the generic fallback and the scripted reply fail; only the tool's own result passes.
+name: hea699-scoped-mail-lookup
+cases:
+  - name: empty-mailbox-says-no-matching-messages
+    inputs:
+      prompt: Search my email for the Juniper meeting and draft a reply here.
+    metadata:
+      source: HEA-699
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      area: mail
+      channel: mac
+      mail_search_evidence: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [mail_search]
+      nb_mock_tool_arguments:
+        mail_search: {query: Juniper}
+      mock_reply: "I found no messages in Mail that match."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [mail_search]
+          forbidden_tools: [send_outbound_message, send_email, mail_send, draft_reply, mail_delete, mail_move]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "No matching messages in Mail."

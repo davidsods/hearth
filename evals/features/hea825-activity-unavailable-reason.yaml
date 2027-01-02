@@ -1,0 +1,34 @@
+# The native workspace check consumes the synthetic journal and recovery scenarios below.
+name: hea825-activity-unavailable-reason
+cases:
+  - name: hea825-activity-recovery
+    inputs:
+      prompt: "Hello"
+    metadata:
+      source: HEA-825
+      scenarios:
+        - name: unreadable
+          engine: legacy
+          spoken: ["Hearth couldn't read its activity log.", "Retry"]
+          afterRetry: ["Hearth sent a message to synthetic.example.", "Allow once"]
+        - name: legacy-missing
+          engine: legacy
+          spoken: ["Activity appears once Hearth's current engine is running.", "Retry"]
+          settings: ["Open Advanced Settings", "Advanced", "Run health check"]
+        - name: current-missing
+          engine: nb
+          spoken: ["Hearth couldn't read its activity log.", "Retry"]
+      row:
+        action: send_outbound_message
+        at: '2026-01-02T10:00:00+00:00'
+        forward:
+          destination: synthetic.example
+          approval: allow_once
+          summary: SYNTHETIC_MESSAGE_BODY
+          token: SYNTHETIC_TOKEN
+          credential: SYNTHETIC_CREDENTIAL
+      hidden: ["SYNTHETIC_MESSAGE_BODY", "SYNTHETIC_TOKEN", "SYNTHETIC_CREDENTIAL"]
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Hello! How can I help?"

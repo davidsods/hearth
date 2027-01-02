@@ -3,6 +3,7 @@ import SwiftUI
 
 enum AppLock {
     static let flag = "hearth.macWorkspace.appLock.enabled"
+    static let defaultEnabled = true
     static let preference = "hearth.macWorkspace.lockOnLaunch"
 
     enum Outcome {
@@ -13,7 +14,8 @@ enum AppLock {
 
     static var requiredAtLaunch: Bool {
         let defaults = UserDefaults.standard
-        return defaults.bool(forKey: flag) && defaults.bool(forKey: preference)
+        let enabled = defaults.object(forKey: flag) == nil ? defaultEnabled : defaults.bool(forKey: flag)
+        return enabled && defaults.bool(forKey: preference)
     }
 
     @MainActor static func authenticate(reason: String) async -> Outcome {

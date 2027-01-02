@@ -1,0 +1,20 @@
+# The native Connections pytest uses defaultRows to verify the five controls and independent rollback.
+name: hea813-connections-mac-verification
+cases:
+  - name: hea813-five-source-controls-and-independent-rollback
+    inputs:
+      prompt: "Synthetic workspace chat for checking Connections."
+    metadata:
+      source: HEA-813
+      nb_hermetic_router_intent: question_no_tools
+      defaultRows:
+        wholeServiceFlag: hearth.macWorkspace.connectFiles.enabled
+        personalSourcesFlag: hearth.macWorkspace.connectContactsAndNotes.enabled
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The synthetic workspace is ready."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "The synthetic workspace is ready."

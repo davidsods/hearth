@@ -7,6 +7,7 @@ from pathlib import Path
 from hearth_nb.flags import flag_env_value
 from hearth_nb.settings import get_settings
 FILE_DENIED = "I can't read that file. Select an available folder in Connections."
+NO_CONNECTED_FOLDERS = "Connect a folder in Connections before asking Hearth to read or search local files."
 MAIL_MISSING = "I can't find the selected account and mailbox. Choose a mailbox in Connections."
 REMINDERS_MISSING = "Connect Apple Reminders in Connections, then ask again."
 paused: ContextVar[list[str] | None] = ContextVar("scoped_check_denials", default=None)

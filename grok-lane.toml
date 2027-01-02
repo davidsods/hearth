@@ -1,6 +1,7 @@
 # The Grok Build Cloud Agents key is provisioned outside this repo (GROK_BUILD_API_KEY).
 enabled = true
-maximum_concurrent = 2
+# The Forge dispatcher sets effective concurrency via usage-routing.json up to this ceiling.
+maximum_concurrent = 3
 # The weekly amount is uncapped for now. Usage is still recorded per run so a cap
 # can be added later: set uncapped = false and weekly_tokens to a positive number.
 # (weekly_tokens = -1 also means uncapped.)

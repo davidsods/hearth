@@ -1,0 +1,18 @@
+# The eval lane supplies HEARTH_FILE_SEARCH_ROOTS with a synthetic README.
+# With no folder saved in Connections, that setting must not grant read access.
+name: hea740-connect-before-read-files
+cases:
+  - name: hea740-file-read-requires-a-connection
+    metadata:
+      source: HEA-740
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_file_search_fixture_connected: false
+      HEARTH_NB_CONNECTION_SCOPES: "0"
+      mock_reply: "The file request reached the model."
+    inputs:
+      prompt: Open my local file named README-eval-fixture.md
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Connect a folder in Connections before asking Hearth to read or search local files."
