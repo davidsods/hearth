@@ -93,6 +93,9 @@ struct SettingsLayoutMarker: NSViewRepresentable {
 @main @MainActor
 struct SettingsFixtureLaunch {
     static func main() {
+        // This navigation fixture drives Settings buttons by position. Keep the
+        // unrelated Touch ID checkbox out of its synthetic menu.
+        UserDefaults.standard.register(defaults: [AppLock.flag: false])
         let args = CommandLine.arguments
         if args.count > 2 {
             precondition(UserDefaults.standard.object(forKey: args[2]) == nil, "Use a fresh defaults profile")
