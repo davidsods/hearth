@@ -5,9 +5,12 @@ Combines preferences, saved people and notes. Local only. Secrets are never show
 
 from __future__ import annotations
 
+import json
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from hearth_nb.document_memory import PreferenceStore
@@ -30,6 +33,7 @@ from hearth_nb.web_content_sanitize import _scrub_text  # noqa: PLC2701 - same s
 _PERSON_FIELDS = ("relationship", "how_you_know", "preferences")
 _NUMBER = re.compile(r"^\s*#?\s*(\d{1,4})\s*\.?\s*$")
 EMPTY_REPLY = "I don't have anything saved about you yet."
+MAC_MEMORY_FLAG = "HEARTH_NB_MAC_MEMORY_ENABLED"
 NOT_FOUND = "Nothing matched that, so nothing was changed."
 
 
@@ -40,6 +44,7 @@ class MemoryItem:
     label: str
     value: str
     source: str = ""
+    saved_at: str = ""
 
     def line(self) -> str:
         if contains_secret(f"{self.label} {self.value}"):
@@ -64,20 +69,113 @@ def _one_line(body: str, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def collect_items(store: NotebookBackend) -> list[MemoryItem]:
+def collect_items(store: NotebookBackend, *, for_mac: bool = False) -> list[MemoryItem]:
     from hearth_nb.memory.knowledge_crawl import SOURCE, source_people
 
     people = list_active_people(store)
     with store._lock:
         from_contacts = set(source_people(store._conn))
     items = [
-        MemoryItem("preference", fact.key, fact.key.replace("_", " "), fact.value)
+        MemoryItem(
+            "preference", fact.key, fact.key.replace("_", " "), fact.value,
+            {"user": "You", "agent": "Hearth"}.get(fact.source, "") if for_mac else "",
+            fact.updated_at if for_mac else "",
+        )
         for fact in PreferenceStore(store._conn, store._lock).list_preferences()
     ]
-    items += [MemoryItem("person", str(p.id), p.name, _person_value(p), SOURCE if p.id in from_contacts else "")
-              for p in people]
-    items += [MemoryItem("note", str(n.id), "note", _one_line(n.body)) for n in list_active_notes(store)]
+    items += [
+        MemoryItem(
+            "person", str(p.id), p.name, _person_value(p),
+            SOURCE if p.id in from_contacts else ("Saved message" if for_mac and p.source_message_id else ""),
+            p.created_at if for_mac else "",
+        )
+        for p in people
+    ]
+    items += [
+        MemoryItem(
+            "note", str(n.id), "note", n.body if for_mac else _one_line(n.body),
+            "Saved message" if for_mac and n.source_message_id else "",
+            n.created_at if for_mac else "",
+        )
+        for n in list_active_notes(store)
+    ]
     return items
+
+
+def _mac_memory_row(item: MemoryItem) -> dict[str, str]:
+    if item.kind == "preference":
+        text = f"Your preference for {item.label} is {item.value}"
+    elif item.kind == "person":
+        if not item.value:
+            text = f"You saved {item.label} as a person"
+        elif item.value.startswith("prefers "):
+            text = f"{item.label} {item.value}"
+        else:
+            text = f"{item.label} is {item.value}"
+    else:
+        text = _one_line(item.value)
+    text = " ".join(text.split())
+    if not text.endswith((".", "?", "!", "…")):
+        text += "."
+    try:
+        saved_date = datetime.fromisoformat(item.saved_at).date().isoformat()
+    except ValueError:
+        saved_date = "Unknown"
+    return {"kind": item.kind, "ref": item.ref, "text": text,
+            "saved_date": saved_date, "source": item.source or "Unknown"}
+
+
+def run_mac_memory_cli(raw: str) -> dict[str, Any]:
+    """Handle one offline JSON list or confirmed delete request from the Mac app."""
+    from hearth_nb.flags import is_flag_enabled
+
+    if not is_flag_enabled(MAC_MEMORY_FLAG):
+        return {"error": "disabled", "message": "Memory review is off."}
+
+    invalid = {"error": "invalid_request", "message": "Request a memory list or choose one item to delete."}
+    try:
+        request = json.loads(raw)
+    except (ValueError, RecursionError):
+        return invalid
+    if not isinstance(request, dict):
+        return invalid
+    listing = request == {"action": "list"}
+    kind, ref = request.get("kind"), request.get("ref")
+    if not listing:
+        if (request.get("action") != "delete" or request.keys() - {"action", "kind", "ref", "confirmed"}
+                or kind not in ("preference", "person", "note") or not isinstance(ref, str) or not ref):
+            return invalid
+        if request.get("confirmed") is not True:
+            return {"error": "confirmation_required", "message": "Confirm the deletion to remove this memory."}
+
+    from hearth_nb.memory_learn import _sensitive  # noqa: PLC2701 - share the HEA-736 sensitivity rule
+    from hearth_nb.notebook.runtime import notebook_backend_from_env
+    from hearth_nb.settings import get_settings
+
+    try:
+        store = notebook_backend_from_env(get_settings().data_dir)
+        items = collect_items(store, for_mac=True)
+        visible = []
+        for item in items:
+            display_data = " ".join(f"{item.label} {item.value}".split())
+            if contains_secret(display_data) or _sensitive(display_data):
+                continue
+            if item.kind == "preference" and _sensitive(item.ref.replace("_", " ")):
+                continue
+            visible.append(item)
+        if listing:
+            message = "" if visible else (
+                "Hearth has no memories to show." if items else "Hearth hasn't saved anything yet."
+            )
+            return {"error": None, "message": message, "items": [_mac_memory_row(item) for item in visible]}
+        chosen = next((item for item in visible if item.kind == kind and item.ref == ref), None)
+        if chosen is None:
+            return {"error": "not_found", "message": NOT_FOUND}
+        if forget_item(store, chosen).startswith("Forgot: "):
+            return {"error": None, "message": "Hearth deleted this memory."}
+        return {"error": "delete_failed", "message": "Hearth couldn't delete this memory. Refresh and try again."}
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, StorageCryptoError):
+        return {"error": "storage_unavailable", "message": "Hearth couldn't open its saved memory. Try again."}
 
 
 def format_review(items: list[MemoryItem]) -> str:

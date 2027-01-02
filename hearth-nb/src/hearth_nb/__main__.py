@@ -134,6 +134,13 @@ def main() -> None:
         maybe_install_egress_hooks()
         print(mac_checks.run_cli(sys.stdin.read()))
         raise SystemExit(0)
+    if command == "mac-memory":
+        import json
+
+        from hearth_nb.memory_review import run_mac_memory_cli
+
+        print(json.dumps(run_mac_memory_cli(sys.stdin.read())))
+        raise SystemExit(0)
     if command == "mac-debug":
         from hearth_nb import mac_debug
 
