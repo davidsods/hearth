@@ -1153,6 +1153,27 @@ def _run_office_slides_scenario(directory: Path, scenario: dict[str, Any]) -> st
     return "The approved presentation reopened with the requested title and bullets."
 
 
+async def _run_eval_imessage_turn(settings: Any, prompt: str) -> str:
+    from hearth_nb.channels.imessage import IMessageEnvelope, receive_imessage
+
+    sender = "+12025550101"
+    deliveries: list[tuple[str, str]] = []
+
+    async def record_reply(handle: str, text: str) -> None:
+        deliveries.append((handle, text))
+
+    await receive_imessage(
+        IMessageEnvelope(sender, prompt),
+        settings=settings,
+        allowed_handles=frozenset({sender}),
+        send_reply=record_reply,
+    )
+    if len(deliveries) != 1 or deliveries[0][0] != sender:
+        raise RuntimeError("Expected one iMessage reply addressed to the inbound sender")
+    handle, reply = deliveries[0]
+    return f"Delivered to {handle}: {reply}"
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -1389,6 +1410,8 @@ async def run_nb_full_agent_turn(
                 )
             elif eval_channel == "mac":
                 turn_call = _run_eval_mac_turn(nb_settings, gate, chat_id, prompt, meta)
+            elif eval_channel == "imessage":
+                turn_call = _run_eval_imessage_turn(nb_settings, prompt)
             elif eval_channel == "telegram":
                 from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
 
